@@ -17,7 +17,6 @@ html {
 }
 
 body {
-  font-family: 'Heebo', 'Assistant', 'Segoe UI', 'Arial Hebrew', system-ui, -apple-system, Arial, sans-serif;
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
