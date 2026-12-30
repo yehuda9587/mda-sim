@@ -23,6 +23,9 @@ export default function MdaSimulator() {
   const [loading, setLoading] = useState(false);
   const [scoreHistory, setScoreHistory] = useState<ScoreEntry[]>([]);
   const [lockedScenario, setLockedScenario] = useState<object | null>(null);
+  // שער אבחנה בקוד: אין סיכום לפני שהמשתמש נותן אבחנה
+  const [diagnosisPhase, setDiagnosisPhase] = useState<'none' | 'awaiting' | 'given'>('none');
+  const [diagnosis, setDiagnosis] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -95,6 +98,8 @@ export default function MdaSimulator() {
     setTimerRunning(true);
     setPaused(false);
     setLockedScenario(null);
+    setDiagnosisPhase('none');
+    setDiagnosis(null);
     setLoading(true);
     try {
       const res = await fetch('/api/chat', {
@@ -115,16 +120,55 @@ export default function MdaSimulator() {
 
   const sendMessage = async (text: string) => {
     if (!text.trim() || paused || loading || !isActive) return;
-    const userMsg: ChatMessage = { role: 'user', content: text.trim() };
+    const trimmed = text.trim();
+    const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant')?.content ?? '';
+    const askedToFinish = /האם\s*סיימת/.test(lastAssistant);
+    const endConfirm = /^(כן|כן\.|סיימתי|סיימת|סיימתי\.)$/.test(trimmed) || /סיימתי/.test(trimmed);
+
+    const userMsg: ChatMessage = { role: 'user', content: trimmed };
     const updated = [...messages, userMsg];
+
+    // שער 1: ענה "כן" לשאלת הסיום ועדיין לא נתן אבחנה — שואלים אותו, בלי לקרוא למודל
+    if (diagnosisPhase === 'none' && askedToFinish && endConfirm) {
+      setMessages([
+        ...updated,
+        { role: 'assistant', content: 'לפני הסיכום: מה האבחנה שלך? כתוב אותה במילים שלך.' },
+      ]);
+      setInput('');
+      setDiagnosisPhase('awaiting');
+      return;
+    }
+
     setMessages(updated);
     setInput('');
+
+    // שער 2: זה תור האבחנה — עוברים ישר לסיכום, עם האבחנה שלו
+    const isDiagnosisTurn = diagnosisPhase === 'awaiting';
+    if (isDiagnosisTurn) {
+      setDiagnosis(trimmed);
+      setDiagnosisPhase('given');
+    }
+
     setLoading(true);
     try {
+      const userActions = updated.filter(m => m.role === 'user').map(m => m.content);
+      const allText = userActions.join(' ');
+      const stageMap: [string, RegExp][] = [
+        ['A - נתיב אוויר', /נתיב|אוויר|מדבר|קולות|חנק|הפרשות/],
+        ['B - נשימה', /נשימ|סטורציה|בית חזה|ריאות|קנה|חמצן/],
+        ['C - מחזור', /דופק|רדיאל|עור|דימום|לחץ דם|קפילרי/],
+        ['D - הכרה', /הכרה|avpu|אישונ|תחושה|תזוזה|גפיים|סוכר/i],
+        ['E - הפשטה', /הפשט|בדיקה מלאה|גב|חבלות|פצע יציאה/],
+      ];
+      const checkedStages = stageMap.filter(([, re]) => re.test(allText)).map(([name]) => name);
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: updated, scenario: lockedScenario }),
+        body: JSON.stringify({
+          messages: updated,
+          scenario: lockedScenario,
+          ...(isDiagnosisTurn ? { phase: 'summary', diagnosis: trimmed, userActions } : { checkedStages }),
+        }),
       });
       await handleStream(res);
     } catch (err: any) {
