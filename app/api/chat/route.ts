@@ -68,10 +68,12 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string };
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[] };
     const { messages, phase, diagnosis, userActions } = body;
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
+    const clock = typeof body.clock === 'number' ? body.clock : 0;
+    const units = Array.isArray(body.units) ? (body.units as { kind: string; eta: number }[]) : [];
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -88,6 +90,9 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
 
 חובה: זכה ב"מה בוצע נכון" רק על פעולות שמופיעות ברשימה הזאת או בהודעות שלו בשיחה. אסור לזכות על בדיקה, מדד, פעולה או פנייה שלא כתב – גם אם היא נכונה קלינית. מה שלא מופיע שם לא בוצע.`;
 
+   const unitsNote = units.length
+      ? `יחידות שהוזעקו (נתון מחייב): ${units.map(u => `${u.kind} — הוזעקה בדקה ${u.eta - (u.kind === 'אט"ן' ? 8 : u.kind === 'משטרה' ? 5 : 7)}, תגיע בדקה ${u.eta}, כלומר בעוד ${Math.max(0, u.eta - clock)} דקות`).join('; ')}. שעון התרחיש: דקה ${clock}.\n\n`
+      : `שעון התרחיש: דקה ${clock}. לא הוזעקה שום יחידה. אסור להכריז על ניידת, אט"ן, משטרה או כיבוי בדרך.\n\n`;
    const stagesNote = checkedStages.length
       ? `סטטוס בדיקות לפי הודעות המשתמש: ${checkedStages.join(', ')}. שלב שלא מופיע שם – טרם נבדק, ואסור לדווח עליו ממצא.\n\n`
       : '';
@@ -97,7 +102,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       ? 'תאר רק מה שרואים מרחוק: גיל, מין, תנוחה ומיקום. אל תציין הכרה או נשימה. סיים ב"כיצד תפעל?".'
       : (nudge === 'no-repeat-finish'
           ? 'המשתמש אמר שלא סיים. אסור לחזור על "האם סיימת את הטיפול?". ענה למה ששאל או תן את המשך המצב.\n\n'
-          : '') + stagesNote + messages[messages.length - 1].content;
+          : '') + unitsNote + stagesNote + messages[messages.length - 1].content;
 
     let streamResult: any = null;
     const candidates = phase === 'summary' ? SUMMARY_MODELS : [CONV_MODEL];
