@@ -1,0 +1,21 @@
+{
+  "short_name": "סימולטור מע\"ר",
+  "name": "סימולטור מע\"ר - מגן דוד אדום",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#020617",
+  "theme_color": "#2563eb",
+  "description": "סימולטור אימון למתנדבי מד\"א לתרגול סכימת הטיפול בטראומה ורפואה דחופה.",
+  "orientation": "portrait-primary",
+  "dir": "rtl",
+  "lang": "he",
+  "categories": ["medical", "education"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
