@@ -65,8 +65,9 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null };
-    const { messages } = body;
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[] };
+    const { messages, phase, diagnosis, userActions } = body;
+    const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -74,9 +75,23 @@ export async function POST(req: NextRequest) {
     const systemPrompt = buildSystemPrompt(scenario);
     const history = buildGeminiHistory(messages);
 
-   const geminiPrompt = isFirstMessage
+   const summaryPrompt = `המשתמש סיים את התרחיש.
+האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
+הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
+
+רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
+${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) => `${i + 1}. ${a}`).join('\n')}
+
+חובה: זכה ב"מה בוצע נכון" רק על פעולות שמופיעות ברשימה הזאת או בהודעות שלו בשיחה. אסור לזכות על בדיקה, מדד, פעולה או פנייה שלא כתב – גם אם היא נכונה קלינית. מה שלא מופיע שם לא בוצע.`;
+
+   const stagesNote = checkedStages.length
+      ? `סטטוס בדיקות לפי הודעות המשתמש: ${checkedStages.join(', ')}. שלב שלא מופיע שם – טרם נבדק, ואסור לדווח עליו ממצא.\n\n`
+      : '';
+   const geminiPrompt = phase === 'summary'
+      ? summaryPrompt
+      : isFirstMessage
       ? 'תאר רק מה שרואים מרחוק: גיל, מין, תנוחה ומיקום. אל תציין הכרה או נשימה. סיים ב"כיצד תפעל?".'
-      : messages[messages.length - 1].content;
+      : stagesNote + messages[messages.length - 1].content;
 
     let streamResult: any = null;
     for (const { name, generationConfig } of MODELS) {
