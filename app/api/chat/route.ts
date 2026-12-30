@@ -68,9 +68,10 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[] };
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string };
     const { messages, phase, diagnosis, userActions } = body;
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
+    const nudge = typeof body.nudge === 'string' ? body.nudge : '';
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -94,7 +95,9 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       ? summaryPrompt
       : isFirstMessage
       ? 'תאר רק מה שרואים מרחוק: גיל, מין, תנוחה ומיקום. אל תציין הכרה או נשימה. סיים ב"כיצד תפעל?".'
-      : stagesNote + messages[messages.length - 1].content;
+      : (nudge === 'no-repeat-finish'
+          ? 'המשתמש אמר שלא סיים. אסור לחזור על "האם סיימת את הטיפול?". ענה למה ששאל או תן את המשך המצב.\n\n'
+          : '') + stagesNote + messages[messages.length - 1].content;
 
     let streamResult: any = null;
     const candidates = phase === 'summary' ? SUMMARY_MODELS : [CONV_MODEL];
