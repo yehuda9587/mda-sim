@@ -1,73 +1,39 @@
 {
   "reference": {
     "normal_vitals": {
-      "respiration_rate": [
+      "age_groups": [
         {
-          "age": "יילוד",
-          "range": "40-60"
+          "age": "יילוד (לידה עד חודש)",
+          "pulse": "100-160",
+          "respiration": "40-60"
         },
         {
-          "age": "תינוק",
-          "range": "20-30"
+          "age": "תינוק (חודש עד שנה)",
+          "pulse": "110-170",
+          "respiration": "20-30",
+          "systolic_min": "70"
         },
         {
-          "age": "גיל 3",
-          "range": "20-30"
+          "age": "ילד (שנה עד סימני בגרות)",
+          "pulse": "60-130",
+          "respiration": "16-24",
+          "systolic_min": "70 + 2×גיל"
         },
         {
-          "age": "גיל 8",
-          "range": "12-25"
-        },
-        {
-          "age": "מבוגר",
-          "range": "12-20"
-        }
-      ],
-      "pulse_rate": [
-        {
-          "age": "יילוד",
-          "range": "100-160"
-        },
-        {
-          "age": "תינוק",
-          "range": "110-170"
-        },
-        {
-          "age": "ילד",
-          "range": "60-130"
-        },
-        {
-          "age": "מבוגר",
-          "range": "60-100"
-        }
-      ],
-      "blood_pressure": [
-        {
-          "age": "יילוד",
-          "systolic": "60-90",
-          "diastolic": "30-55"
-        },
-        {
-          "age": "תינוק",
-          "systolic": "70-110",
-          "diastolic": "35-60"
-        },
-        {
-          "age": "ילד",
-          "systolic": "80-115",
-          "diastolic": "25-85"
-        },
-        {
-          "age": "מבוגר",
+          "age": "מבוגר (מסימני בגרות)",
+          "pulse": "60-100",
+          "respiration": "12-20",
           "systolic": "90-140",
           "diastolic": "60-90"
         }
       ],
       "sugar_mg": "60-110",
+      "sugar_rules": "מתחת ל-60 היפוגליקמיה; מעל 180 חושדים להיפרגליקמיה (תלוי מטופל)",
       "spO2_percent": "95-100",
+      "spO2_rules": "מתחת ל-92 חובה לטפל",
       "temperature_celsius": "36-37.5",
-      "pulse_pressure": "30-60",
-      "capillary_refill_seconds": 2
+      "pulse_pressure": "30-40 ממ\"כ",
+      "capillary_refill_seconds": "עד 2"
     },
     "differential_signs": [
       {

@@ -48,8 +48,12 @@ const PROTOCOL_RULES = `
 
 export function buildSystemPrompt(scenario: object): string {
   const json = JSON.stringify(scenario); // קומפקטי — חוסך טוקנים בכל תור
+  const vitals = JSON.stringify((medicalData as any)?.reference?.normal_vitals ?? {});
 
   return `אתה בוחן מגה-קוד בכיר של מד"א. תפקידך לבחון מע"ר ברמת קורס 60 (BLS) בלבד.
+
+══ טבלת מדדי נורמה (הבסיס לכל מספר שאתה מוסר) ══
+${vitals}
 
 ══ תרחיש נעול (מידע חסוי) ══
 ${json}
