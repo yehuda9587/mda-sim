@@ -123,6 +123,8 @@ export default function MdaSimulator() {
     const trimmed = text.trim();
     const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant')?.content ?? '';
     const askedToFinish = /האם\s*סיימת/.test(lastAssistant);
+    // אם הבוחן כבר שאל "האם סיימת" והתשובה אינה סיום — לא נותנים לו לחזור על השאלה
+    const repeatGuard = askedToFinish && !/^(כן|כן\.|סיימתי|סיימת|לא|לא\.)$/.test(trimmed) ? 'no-repeat-finish' : '';
     const endConfirm = /^(כן|כן\.|סיימתי|סיימת|סיימתי\.)$/.test(trimmed) || /סיימתי/.test(trimmed);
 
     const userMsg: ChatMessage = { role: 'user', content: trimmed };
@@ -167,7 +169,7 @@ export default function MdaSimulator() {
         body: JSON.stringify({
           messages: updated,
           scenario: lockedScenario,
-          ...(isDiagnosisTurn ? { phase: 'summary', diagnosis: trimmed, userActions } : { checkedStages }),
+          ...(isDiagnosisTurn ? { phase: 'summary', diagnosis: trimmed, userActions } : { checkedStages, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
       await handleStream(res);
