@@ -6,23 +6,25 @@ const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
 const INJECTED_PREFIX = "דגשים לסימולציה: נהל לפי SABCDE, בצע בדיקות, תן טיפול. לסיום כתוב 'סיימתי'.\n\n";
 
-const MODELS = [
+// מודל השיחה: flash-lite (זול, מהיר). מודל הסיכום: 3.8-flash (איכות הניקוד והזכיות).
+const CONV_MODEL = {
+  name: 'gemini-3.5-flash-lite',
+  generationConfig: { temperature: 0, topP: 0.1, maxOutputTokens: 900 },
+} as const;
+
+// הסיכום: ניסיון ראשון 3.8-flash עם חשיבה מועטה, אחר כך בלי חשיבה, ואם המודל לא זמין — נפילה ל-flash-lite.
+const SUMMARY_MODELS = [
   {
-    name: 'gemini-2.5-flash',
-    generationConfig: {
-      temperature: 0,
-      topP: 0.1,
-      maxOutputTokens: 2000, // הגדלה משמעותית למניעת קטיעה
-      thinkingConfig: { thinkingBudget: 0 },
-    },
+    name: 'gemini-3.8-flash',
+    generationConfig: { temperature: 0, topP: 0.1, maxOutputTokens: 1400, thinkingConfig: { thinkingLevel: 'low' } },
   },
   {
-    name: 'gemini-2.0-flash',
-    generationConfig: {
-      temperature: 0,
-      topP: 0.1,
-      maxOutputTokens: 2000,
-    },
+    name: 'gemini-3.8-flash',
+    generationConfig: { temperature: 0, topP: 0.1, maxOutputTokens: 1400 },
+  },
+  {
+    name: 'gemini-3.5-flash-lite',
+    generationConfig: { temperature: 0, topP: 0.1, maxOutputTokens: 1400 },
   },
 ] as const;
 
@@ -52,6 +54,7 @@ function stripInjected(text: string): string {
 function buildGeminiHistory(messages: Message[]): Content[] {
   const raw: Content[] = messages
     .slice(0, -1)
+    .slice(-10) // חוסכים טוקנים: רק 10 ההודעות האחרונות
     .map(m => {
       const isModel = m.role === 'assistant' || m.role === 'model';
       const text = isModel ? stripInjected(m.content) : m.content;
@@ -94,7 +97,8 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       : stagesNote + messages[messages.length - 1].content;
 
     let streamResult: any = null;
-    for (const { name, generationConfig } of MODELS) {
+    const candidates = phase === 'summary' ? SUMMARY_MODELS : [CONV_MODEL];
+    for (const { name, generationConfig } of candidates) {
       try {
         const model = genAI.getGenerativeModel({
           model: name,
