@@ -141,7 +141,7 @@ export default function MdaSimulator() {
         <div className="flex justify-between items-center w-full max-w-2xl mx-auto">
           <div>
             <h1 className="text-lg font-black text-white">✚ סימולטור מע"ר</h1>
-            <p className="text-[10px] text-slate-500 uppercase mt-1 tracking-widest">Active Examiner v5</p>
+            <p className="text-[11px] text-slate-400 uppercase mt-1 tracking-widest">Active Examiner v5</p>
           </div>
           <div className="flex items-center gap-2">
             {timerRunning && (
@@ -162,7 +162,7 @@ export default function MdaSimulator() {
         <div className="max-w-2xl mx-auto w-full flex flex-col space-y-4">
           {messages.map((m, i) => (
             <div key={i} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
-              <div className={`max-w-[88%] px-4 py-3 rounded-2xl text-sm leading-relaxed shadow-md whitespace-pre-wrap ${
+              <div className={`max-w-[92%] px-4 py-3 rounded-2xl text-[15px] leading-7 shadow-md whitespace-pre-wrap ${
                 m.role === 'user'
                   ? 'bg-blue-600 text-white rounded-tl-none font-medium'
                   : 'bg-slate-800 border border-slate-700 text-slate-100 rounded-tr-none'
@@ -171,6 +171,13 @@ export default function MdaSimulator() {
               </div>
             </div>
           ))}
+          {loading && (
+            <div className="flex justify-end">
+              <div className="bg-slate-800 border border-slate-700 text-slate-400 rounded-2xl rounded-tr-none px-4 py-3 text-sm animate-pulse">
+                בודק...
+              </div>
+            </div>
+          )}
           <div ref={scrollRef} className="h-4" />
         </div>
       </main>
@@ -190,7 +197,8 @@ export default function MdaSimulator() {
               <input
                 ref={inputRef}
                 value={input}
-                placeholder=""
+                placeholder="כתוב את הפעולה שלך…"
+                aria-label="הפעולה שלך"
                 disabled={paused || loading}
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(input); } }}
