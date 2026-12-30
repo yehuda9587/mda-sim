@@ -125,13 +125,16 @@ export default function MdaSimulator() {
     const askedToFinish = /האם\s*סיימת/.test(lastAssistant);
     // אם הבוחן כבר שאל "האם סיימת" והתשובה אינה סיום — לא נותנים לו לחזור על השאלה
     const repeatGuard = askedToFinish && !/^(כן|כן\.|סיימתי|סיימת|לא|לא\.)$/.test(trimmed) ? 'no-repeat-finish' : '';
-    const endConfirm = /^(כן|כן\.|סיימתי|סיימת|סיימתי\.)$/.test(trimmed) || /סיימתי/.test(trimmed);
+    // סיום מפורש מזוהה תמיד, גם אם הבוחן לא שאל "האם סיימת" לפניו.
+    // "כן" נחשב סיום רק אם הבוחן שאל.
+    const explicitFinish = /סיימתי|סיימת|^סיים$/.test(trimmed);
+    const endConfirm = explicitFinish || (askedToFinish && /^(כן|כן\.)$/.test(trimmed));
 
     const userMsg: ChatMessage = { role: 'user', content: trimmed };
     const updated = [...messages, userMsg];
 
     // שער 1: ענה "כן" לשאלת הסיום ועדיין לא נתן אבחנה — שואלים אותו, בלי לקרוא למודל
-    if (diagnosisPhase === 'none' && askedToFinish && endConfirm) {
+    if (diagnosisPhase === 'none' && endConfirm) {
       setMessages([
         ...updated,
         { role: 'assistant', content: 'לפני הסיכום: מה האבחנה שלך? כתוב אותה במילים שלך.' },
