@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useRef, useCallback } from 'react';
+import PwaInstall from './PwaInstall';
 
 interface ChatMessage {
   role: 'user' | 'assistant' | 'model';
@@ -26,6 +27,9 @@ export default function MdaSimulator() {
   // שער אבחנה בקוד: אין סיכום לפני שהמשתמש נותן אבחנה
   const [diagnosisPhase, setDiagnosisPhase] = useState<'none' | 'awaiting' | 'given'>('none');
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
+  // שעון תרחיש ויחידות שהוזעקו — כדי שזמני הגעה יהיו עקביים ולא יומצאו
+  const [clock, setClock] = useState(0);
+  const [units, setUnits] = useState<{ kind: string; eta: number }[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -100,6 +104,8 @@ export default function MdaSimulator() {
     setLockedScenario(null);
     setDiagnosisPhase('none');
     setDiagnosis(null);
+    setClock(0);
+    setUnits([]);
     setLoading(true);
     try {
       const res = await fetch('/api/chat', {
@@ -147,6 +153,25 @@ export default function MdaSimulator() {
     setMessages(updated);
     setInput('');
 
+    // שעון התרחיש מתקדם בשתי דקות לכל פעולה, וכל הזעקה נרשמת עם זמן הגעה קבוע
+    const nextClock = clock + 2;
+    setClock(nextClock);
+    const asksToDispatch = /(תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed);
+    let nextUnits = units;
+    if (asksToDispatch) {
+      const etaFor = (kind: string) => nextClock + (kind === 'אט"ן' ? 8 : kind === 'משטרה' ? 5 : 7);
+      const found: string[] = [];
+      if (/אט"ן|אטן|als/i.test(trimmed)) found.push('אט"ן');
+      if (/אמבולנס|ניידת|פינוי/.test(trimmed)) found.push('ניידת');
+      if (/משטרה/.test(trimmed)) found.push('משטרה');
+      if (/כיבוי|כבאות/.test(trimmed)) found.push('כיבוי');
+      const add = found.filter(k => !units.some(u => u.kind === k)).map(k => ({ kind: k, eta: etaFor(k) }));
+      if (add.length) {
+        nextUnits = [...units, ...add];
+        setUnits(nextUnits);
+      }
+    }
+
     // שער 2: זה תור האבחנה — עוברים ישר לסיכום, עם האבחנה שלו
     const isDiagnosisTurn = diagnosisPhase === 'awaiting';
     if (isDiagnosisTurn) {
@@ -172,7 +197,9 @@ export default function MdaSimulator() {
         body: JSON.stringify({
           messages: updated,
           scenario: lockedScenario,
-          ...(isDiagnosisTurn ? { phase: 'summary', diagnosis: trimmed, userActions } : { checkedStages, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
+          ...(isDiagnosisTurn
+            ? { phase: 'summary', diagnosis: trimmed, userActions }
+            : { checkedStages, clock: nextClock, units: nextUnits, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
       await handleStream(res);
@@ -191,6 +218,7 @@ export default function MdaSimulator() {
           <div>
             <h1 className="text-lg font-black text-white">✚ סימולטור מע"ר</h1>
             <p className="text-[11px] text-slate-400 uppercase mt-1 tracking-widest">Active Examiner v5</p>
+            <div className="mt-2"><PwaInstall /></div>
           </div>
           <div className="flex items-center gap-2">
             {timerRunning && (
