@@ -13,7 +13,7 @@ export interface UnitEvent {
   minute: number;
 }
 
-const REQUEST = /(מבקש|מזעיק|מזמין|קורא ל|קרא ל|תזעיק|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|צריך|נזעיק|מזעיקה|מבקשת|תקרא ל)/;
+const REQUEST = /(מבקש|מבקשת|מבקשים|מזעיק|מזעיקה|מזעיקים|מזמין|מזמינה|קורא ל|קוראים ל|קרא ל|תזעיק|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|צריך|צריכה|נזעיק|תקרא ל)/;
 // שלילה: "לא מזעיק", "אין צורך באט\"ן", "בלי ניידת" — לא נספרות כהזעקה
 const NEGATED = /(לא|אין|בלי|אל)\s+(\S+\s+){0,3}(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|צריך|אשרמן)/;
 
@@ -54,6 +54,7 @@ export function deriveUnits(input: string[] | UnitEvent[], clock = 0): Unit[] {
   for (const ev of toEvents(input, clock)) {
     for (const raw of clauses(ev.text)) {
       if (isQuestionOnly(raw)) continue;
+      if (NOT_YET.test(raw)) continue;
       const clause = normalizeClause(raw);
       if (!REQUEST.test(clause)) continue;
       // שלילה נבדקת בפסוקית עצמה, לא בהודעה כולה
@@ -88,7 +89,9 @@ export function describeUnits(units: Unit[], clock: number): string {
 }
 
 // פועל הזעקה מפורש — בלעדיו "צריך לפנות" אינו בקשת יחידה
-const DISPATCH_VERB = /(מזעיק|מזעיקה|מזמין|נזעיק|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|קורא ל)/;
+const DISPATCH_VERB = /(מזעיק|מזעיקה|מזעיקים|מזמין|מזמינה|נזעיק|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|קורא ל|קוראים ל)/;
+// כוונה או תנאי אינם הזעקה: "אם נצטרך נזעיק"
+const NOT_YET = /(?:^|[\s,])(אם|כש|כאשר|בהמשך|אחר כך|אח\"כ|מכין|מתכונן|נמתין|הבא|לאחר מכן)/;
 
 /** האם ההודעה מבקשת להזעיק יחידה בלי לנקוב בשם שלה */
 export function dispatchWithoutUnit(text: string): boolean {
