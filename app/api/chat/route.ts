@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
+import medicalData from '@/lib/medical_data.json';
 import { computeVitals, describeVitals, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
@@ -69,7 +70,7 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[]; seed?: number };
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[]; seed?: number; pilot?: boolean };
     const { messages, phase, diagnosis, userActions } = body;
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
@@ -80,7 +81,13 @@ export async function POST(req: NextRequest) {
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
-    const scenario = body.scenario ?? getRandomScenario();
+    const scenario = body.pilot
+      ? ((): object => {
+          const data = medicalData as any;
+          const pool = [...(data.scenarios || []), ...(data.trauma_mechanisms || [])];
+          return pool.find((s: any) => /פגיעה בחזה/.test(String(s?.name))) ?? getRandomScenario();
+        })()
+      : body.scenario ?? getRandomScenario();
     const systemPrompt = buildSystemPrompt(scenario);
     const history = buildGeminiHistory(messages);
 
