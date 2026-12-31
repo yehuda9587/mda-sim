@@ -145,8 +145,10 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
     const trappedAir = blocked || (p.sealOn !== undefined && p.sealOn >= tensionStart);
     const rate = tensionActive ? RATE_TENSION : RATE_OPEN;
 
-    // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול)
-    if (!evacNow) {
+    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר וההידרדרות נעצרת לכמה דקות
+    const relieved = raisedNow && trappedAir && m - (p.sealOff ?? 0) <= 8;
+    // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול) או כשהלחץ שוחרר
+    if (!evacNow && !relieved) {
       spo2 -= rate.spo2 * f;
       sys -= rate.sys * f;
       hr += rate.hr * f;
@@ -169,7 +171,7 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
     }
 
     // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים בבירור
-    if (raisedNow && tensionActive && trappedAir && m - (p.sealOff ?? 0) <= 8) {
+    if (relieved) {
       spo2 += 2;
       sys += 2;
       hr -= 1.5;
