@@ -124,6 +124,25 @@ export function oxygenMinute(events: ActionEvent[]): { minute: number; level: Ox
 export const FLUIDS =
   /(?:^|[\s,])(פותח|פתחתי|מחבר|חיברתי|נותן|נתתי|מתחיל|התחלתי|מזרים)[^.!?\n]{0,22}(קו\s*וריד|עירוי|נוזלים|וריד)|(קו\s*וריד|עירוי|נוזלים)[^.!?\n]{0,14}(חובר|מחובר|פתוח|נתון|זורם)/;
 
+const ACTION_NOUN = /(אשרמן|שסתום|אטם|אטימה|חמצן|עירוי|נוזלים|קו\s*וריד|רגל)/;
+const PERMISSION = /(מותר|אפשר|צריך|צריכה|בסמכות|רשאי|אסור)/;
+
+/**
+ * האם כל ההודעה היא שאלה על פעולה ("אשרמן?", "עירוי?") ולא ביצוע שלה.
+ * משמש כשער: הבוחן לא מאשר פעולה שלא בוצעה.
+ */
+export function isActionQuestion(text: string): boolean {
+  const cs = clauses(text);
+  if (!cs.length) return false;
+  if (!cs.every((c) => isQuestionOnly(c))) return false;
+  return ACTION_NOUN.test(text);
+}
+
+/** שאלת הרשאה/פרוטוקול בתוך התרחיש — נדחית לסיכום */
+export function isPermissionQuestion(text: string): boolean {
+  return text.includes('?') && PERMISSION.test(text);
+}
+
 /** האם הפסוקית הזו היא הנחת אשרמן בפועל (לא שאלה ולא שלילה) */
 export function appliesSeal(text: string): boolean {
   return firstActionMinute([{ text: String(text ?? ''), minute: 0 }], SEAL_ON) !== undefined;
