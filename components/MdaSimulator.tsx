@@ -41,7 +41,8 @@ export default function MdaSimulator() {
   const sendingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const isActive = lockedScenario !== null || loading;
+  // השיחה פעילה אם יש תרחיש נעול, או שכבר התחלנו (גם אם הכותרת X-Scenario לא הגיעה)
+  const isActive = lockedScenario !== null || loading || messages.length > 1;
 
   // חצי מסך ב-3 סבבים ראשונים (6 הודעות כולל בוט)
   const isInitialPhase = messages.length > 0 && messages.length <= 6;
@@ -164,7 +165,11 @@ export default function MdaSimulator() {
         }),
       });
       const raw = res.headers.get('X-Scenario');
-      if (raw) setLockedScenario(JSON.parse(decodeURIComponent(raw)));
+      if (raw) {
+        try {
+          setLockedScenario(JSON.parse(decodeURIComponent(raw)));
+        } catch {}
+      }
       await handleStream(res);
     } catch (err: any) {
       setMessages(prev => [...prev, { role: 'assistant', content: `שגיאה: ${err.message}` }]);
