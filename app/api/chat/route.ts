@@ -3,7 +3,7 @@ import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
 import { deriveUnits, describeUnits, dispatchWithoutUnit } from '@/lib/dispatch';
-import { appliesSeal } from '@/lib/action-parser';
+import { appliesSeal, isActionQuestion, isPermissionQuestion } from '@/lib/action-parser';
 import { computeVitals, describeVitals, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
@@ -158,8 +158,12 @@ export async function POST(req: NextRequest) {
     }
     // שער שאלת פרוטוקול: הבוחן מנהל תרחיש, לא מלמד פרוטוקול באמצע
     const PROTOCOL_Q = /(מותר|בסמכות|אסור לי|רשאי|הפרוטוקול|לפי האוגדן|לפי הספר|לפי הנהלים)/;
-    if (!isFirstMessage && phase !== 'summary' && lastUserMsg.includes('?') && PROTOCOL_Q.test(lastUserMsg)) {
+    if (!isFirstMessage && phase !== 'summary' && lastUserMsg.includes('?') && (PROTOCOL_Q.test(lastUserMsg) || isPermissionQuestion(lastUserMsg))) {
       return textResponse('שאלות פרוטוקול והרשאה נבדקות בסיכום. בינתיים — מה הפעולה הבאה בשטח?', scenario);
+    }
+    // שער שאלת פעולה: "אשרמן?" או "עירוי?" אינם ביצוע — הבוחן לא מאשר פעולה שלא נעשתה
+    if (!isFirstMessage && phase !== 'summary' && isActionQuestion(lastUserMsg)) {
+      return textResponse('מה בדיוק אתה עושה? נסח את הפעולה בשפה שלך.', scenario);
     }
 
    const summaryPrompt = `המשתמש סיים את התרחיש.
