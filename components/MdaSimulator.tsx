@@ -37,6 +37,8 @@ export default function MdaSimulator() {
   const [handedOver, setHandedOver] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  // מונע שליחה כפולה של אותה הודעה (לחיצה כפולה / Enter כפול)
+  const sendingRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const isActive = lockedScenario !== null || loading;
@@ -107,6 +109,10 @@ export default function MdaSimulator() {
       full += dec.decode(value, { stream: true });
       setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
     }
+    if (!full.trim()) {
+      // תור בלי תשובה גלויה — מציגים שגיאה גלויה במקום מסך שקט
+      setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: 'לא התקבלה תשובה מהבוחן (תקלה זמנית). שלח את הפעולה שוב.' }]);
+    }
     const m = full.match(SCORE_RE);
     if (m) {
       saveScore(parseInt(m[1], 10));
@@ -153,11 +159,14 @@ export default function MdaSimulator() {
       setTimerRunning(false);
     } finally {
       setLoading(false);
+      sendingRef.current = false;
     }
   };
 
   const sendMessage = async (text: string) => {
+    if (sendingRef.current) return;
     if (!text.trim() || paused || loading || !isActive) return;
+    sendingRef.current = true;
     const trimmed = text.trim();
     const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant')?.content ?? '';
     const askedToFinish = /האם\s*סיימת/.test(lastAssistant);
@@ -168,7 +177,10 @@ export default function MdaSimulator() {
     const explicitFinish = /סיימתי|סיימת|^סיים$/.test(trimmed);
     const endConfirm = explicitFinish || (askedToFinish && /^(כן|כן\.)$/.test(trimmed));
     // מסירת המטופל לאט"ן — אחריה הבוחן מאשר, והמערכת מבקשת אבחנה
-    const handoverNow = /(מעביר|מסרתי|מוסר|העברתי|מסירה)[^.!?\n]{0,25}(אט"ן|אטן|צוות|מטופל)/.test(trimmed);
+    const arrivalAnnounced = messages.some(m => m.role === 'assistant' && /הגיע לזירה/.test(m.content));
+    const handoverNow =
+      /(מעביר|מסרתי|מוסר|העברתי|מסירה)[^.!?\n]{0,25}(אט"ן|אטן|צוות|מטופל)/.test(trimmed) ||
+      (arrivalAnnounced && /^(מוסר|מעביר|מסרתי|מעבירה|מסירה|מוסרת)[.!]?$/.test(trimmed));
     // אבחנה שהמשתמש מסר מיוזמתו — לא נשאל שוב
     const volunteeredDiagnosis = diagnosisPhase === 'none' && /אבחנה/.test(trimmed) ? trimmed : null;
 
@@ -189,6 +201,7 @@ export default function MdaSimulator() {
       ]);
       setInput('');
       setDiagnosisPhase('awaiting');
+      sendingRef.current = false;
       return;
     }
 
