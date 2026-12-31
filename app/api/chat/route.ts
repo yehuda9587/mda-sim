@@ -52,6 +52,8 @@ function sanitize(text: string): string {
 // שער קוד: אסור שהבוחן יפיק סיכום או ישאל "האם סיימת" באמצע התרחיש
 const SUMMARY_LEAK = /^#{0,4}\s*(מה בוצע נכון|מה חסר|מהלך הטיפול המושלם|אבחנה שנתן|אבחנה שנתנה|ציון סופי)/;
 const ACTION_TURN = /(מעלה|מפנה|מתחיל לפנות|פינוי|מניח|מחבר|מבצע|קובע|מפשיט|מעביר|פותח|נותן|מוריד|מרים|מזעיק|מבקש)/;
+// האזנה לקולות נשימה אינה בסמכות החובש — מסירים אותה מכל תשובה, כולל הסיכום
+const AUSCULTATION = /קולות נשימה|האזנה|מאזין|האזין|סטטוסקופ/;
 
 function extractCaseDescription(raw: string): string {
   const lines = raw.split('\n').filter(l => {
@@ -165,6 +167,11 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
     const actionTurn = ACTION_TURN.test(lastUserText);
     let cutSummary = false;
     const guard = (text: string): string => {
+      const noAusc = text
+        .split('\n')
+        .filter((line) => !AUSCULTATION.test(line))
+        .join('\n');
+      text = noAusc;
       if (phase === 'summary') return text;
       return text
         .split('\n')
