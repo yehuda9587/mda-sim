@@ -164,7 +164,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
 
     const encoder = new TextEncoder();
     const lastUserText = messages[messages.length - 1]?.content ?? '';
-    const actionTurn = ACTION_TURN.test(lastUserText);
+    const actionTurn = ACTION_TURN.test(lastUserText) || /\?/.test(lastUserText);
     let cutSummary = false;
     const guard = (text: string): string => {
       const noAusc = text
