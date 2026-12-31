@@ -51,7 +51,7 @@ function sanitize(text: string): string {
 
 // שער קוד: אסור שהבוחן יפיק סיכום או ישאל "האם סיימת" באמצע התרחיש
 const SUMMARY_LEAK = /^#{0,4}\s*(מה בוצע נכון|מה חסר|מהלך הטיפול המושלם|אבחנה שנתן|אבחנה שנתנה|ציון סופי)/;
-const ACTION_TURN = /(מעלה|מפנה|מתחיל לפנות|פינוי|מניח|מחבר|מבצע|קובע|מפשיט|מעביר|פותח|נותן|מוריד|מרים|מזעיק|מבקש)/;
+const ACTION_TURN = /(מעלה|מפנה|מתחיל לפנות|פינוי|מניח|מחבר|מבצע|קובע|מפשיט|מעביר|מוסר|מסרתי|פותח|נותן|מוריד|מרים|מזעיק|מבקש)/;
 // האזנה לקולות נשימה אינה בסמכות החובש — מסירים אותה מכל תשובה, כולל הסיכום
 const AUSCULTATION = /קולות נשימה|האזנה|מאזין|האזין|סטטוסקופ/;
 
@@ -123,7 +123,8 @@ ${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
 ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) => `${i + 1}. ${a}`).join('\n')}
 
-חובה: זכה ב"מה בוצע נכון" רק על פעולות שמופיעות ברשימה הזאת או בהודעות שלו בשיחה. אסור לזכות על בדיקה, מדד, פעולה או פנייה שלא כתב – גם אם היא נכונה קלינית. מה שלא מופיע שם לא בוצע.`;
+חובה: זכה ב"מה בוצע נכון" רק על פעולות שמופיעות ברשימה הזאת או בהודעות שלו בשיחה. אסור לזכות על בדיקה, מדד, פעולה או פנייה שלא כתב – גם אם היא נכונה קלינית. מה שלא מופיע שם לא בוצע.
+אם הבוחן עצמו ניסח דיווח או תדרוך לאט"ן, זה לא נחשב פעולה של המשתמש: אל תזכה על "דיווח מסודר", "מסירת דיווח" או "תדרוך" אלא אם המשתמש כתב את תוכן הדיווח. מסירת המטופל היא פעולה, לא דיווח מקדים.`;
 
    const unitsNote = describeUnits(units, clock);
    const vitalsBlock = engineApplies(scenario)
@@ -167,11 +168,20 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
     const actionTurn = ACTION_TURN.test(lastUserText) || /\?/.test(lastUserText);
     let cutSummary = false;
     const guard = (text: string): string => {
-      const noAusc = text
+      // מסירים משפטים שמזכירים האזנה, לא את כל השורה — כדי לא לרוקן את התשובה
+      text = text
         .split('\n')
-        .filter((line) => !AUSCULTATION.test(line))
+        .map((line) =>
+          AUSCULTATION.test(line)
+            ? line
+                .split(/(?<=[.!?])\s+/)
+                .filter((sent) => !AUSCULTATION.test(sent))
+                .join(' ')
+                .trim()
+            : line
+        )
+        .filter((line) => line.trim().length > 0 || line === '')
         .join('\n');
-      text = noAusc;
       if (phase === 'summary') return text;
       return text
         .split('\n')
@@ -186,6 +196,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
         })
         .join('\n');
     };
+    let sentAny = false;
     const stream = new ReadableStream({
       async start(controller) {
         try {
@@ -196,7 +207,9 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
               const text = chunk.text();
               if (text) fullText += text;
             }
-            const clean = extractCaseDescription(sanitize(fullText));
+            const rawClean = sanitize(fullText);
+            const extracted = extractCaseDescription(rawClean);
+            const clean = extracted.trim() ? extracted : rawClean.trim() || 'פצוע שוכב בשטח. כיצד תפעל?';
             controller.enqueue(encoder.encode(INJECTED_PREFIX + clean));
           } else {
             // בשיחה שוטפת משתמשים בבאפר כדי למנוע קטיעה של Regex באמצע מילה
@@ -213,13 +226,23 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
                 const processed = guard(sanitize(lines.join('\n')));
                 if (processed.trim()) {
                   controller.enqueue(encoder.encode(processed + '\n'));
+                  sentAny = true;
                 }
               }
             }
             // שליחת שאריות בסיום
             if (lineBuffer) {
               const final = guard(sanitize(lineBuffer));
-              if (final.trim()) controller.enqueue(encoder.encode(final));
+              if (final.trim()) {
+                controller.enqueue(encoder.encode(final));
+                sentAny = true;
+              }
+            }
+            if (!sentAny) {
+              // אין תשובה גלויה — לעולם לא משאירים תור שקט
+              controller.enqueue(
+                encoder.encode('לא הצלחתי לנסח תשובה לתור הזה. אפשר לחזור על הפעולה או לשאול שוב?')
+              );
             }
           }
           controller.close();
