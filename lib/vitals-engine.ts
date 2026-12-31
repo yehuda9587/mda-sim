@@ -71,7 +71,7 @@ const OXYGEN = /חמצן/;
 const OXYGEN_NEG = /(ללא|בלי|אין)\s+חמצן/;
 const FLUIDS = /(עירוי|נוזלים|קו\s*וריד|פותח\s*וריד|מתחיל\s*נוזלים|מזרים)/;
 const LEG_RAISE = /(מרים|הרים|הרמת|מגביה)[^.!?\n]{0,14}רגל/;
-const EVAC = /(מעלה לאמבולנס|מתחיל לפנות|מפנה|פינוי לבית|מעלה לאלונקה|בדרך לבית החולים)/;
+const EVAC = /(מעלה לאמבולנס|מעלה את המטופל|מתחיל לפנות|מתחיל פינוי|מתחיל בפינוי|מפנה|פינוי לבית|מעלה לאלונקה|בדרך לבית החולים|לקראת חבירה|לחבירה)/;
 
 interface Parsed {
   oxygen?: number; // דקה ראשונה של חמצן
@@ -235,8 +235,16 @@ export function describeTimeline(seed: number, minutes: number, actions: string[
   const blocked = valveBlocks(seed, sealOverride);
   const sealEarly = p.sealOn !== undefined && p.sealOn < tTension;
   const events = parts.length ? `אירועים: ${parts.join(', ')}. ` : '';
+  // האם ההסרה בוצעה בזמן ההידרדרות, או רק במסירה/בפינוי
+  const removedDuringRun = p.sealOff !== undefined && (p.evac === undefined || p.sealOff < p.evac);
   const story = blocked && p.sealOn !== undefined
-    ? `המסתם של האטם נחסם, וחזה אוויר בלחץ התפתח למרות האטם (מדקה ${Math.min(tTension, p.sealOn + 3)})${p.sealOff !== undefined ? `; הרמת האטם בדקה ${p.sealOff} שיחררה את האוויר ושיפרה את המדדים` : '; האטם לא הורם'}`
+    ? `המסתם של האטם נחסם, וחזה אוויר בלחץ התפתח למרות האטם (מדקה ${Math.min(tTension, p.sealOn + 3)})${
+        p.sealOff === undefined
+          ? '; האטם לא הורם'
+          : removedDuringRun
+          ? `; הרמת האטם בדקה ${p.sealOff} שיחררה את האוויר ושיפרה את המדדים`
+          : `; האטם הוסר רק במסירה/בפינוי (דקה ${p.sealOff}), לאחר שההידרדרות כבר התרחשה — אין לזכות על הסרה מתקנת`
+      }`
     : sealEarly
     ? `אטם תקין הונח בדקה ${p.sealOn} ומנע התפתחות חזה אוויר בלחץ (שאחרת היה מתפתח בדקה ${tTension})`
     : `חזה אוויר בלחץ התפתח בדקה ${tTension}`;
