@@ -107,10 +107,11 @@ export default function MdaSimulator() {
     setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
     let full = '';
     const dec = new TextDecoder();
-    // שומר סף: אם הזרמה נתקעת (אין בייטים), סוגרים אותה ולא משאירים את המסך תקוע
+    // שומר סף: אם הזרמה נתקעת (אין בייטים) סוגרים אותה. הסף חייב להיות גבוה מזמן
+    // התגובה של המודל — 6 שניות קטעו תורים איטיים והחזירו תשובה ריקה.
     let lastByte = Date.now();
     const watchdog = setInterval(() => {
-      if (Date.now() - lastByte > 6000) {
+      if (Date.now() - lastByte > 18000) {
         try { reader.cancel(); } catch {}
       }
     }, 3000);
