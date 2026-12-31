@@ -1,22 +1,39 @@
-// מעקב יחידות שהוזעקו — נגזר מהודעות המשתמש, כך שהוא שורד לאורך כל התרחיש
+// מעקב יחידות שהוזעקו — נגזר מהודעות המשתמש, כך שהוא שורד לאורך כל התרחיש.
+// v2: זיהוי לפי פסוקית (משפט), כדי ש"מעלה לאמבולנס" לא ייספר כהזעקת ניידת.
 export interface Unit { kind: string; eta: number }
 
-const VERBS = /(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל|צריך אט|צריך ניידת)/;
-// שלילה: "לא מזעיק", "אין צורך באט\"ן", "בלי ניידת" — לא נספרות כהזעקה
-const NEGATED = /(לא|אין|בלי|אל)\s+(\S+\s+){0,2}(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|צריך)/;
+export interface UnitEvent { text: string; minute: number }
 
-export function deriveUnits(texts: string[]): Unit[] {
+const REQUEST = /(מבקש|מזעיק|מזמין|קורא ל|קרא ל|תזעיק|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|צריך|נזעיק|מזעיקה)/;
+// שלילה: "לא מזעיק", "אין צורך באט\"ן", "בלי ניידת" — לא נספרות כהזעקה
+const NEGATED = /(לא|אין|בלי|אל)\s+(\S+\s+){0,3}(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|צריך|אשרמן)/;
+
+const KINDS: { kind: string; re: RegExp; lead: number }[] = [
+  { kind: 'אט"ן', re: /אט"ן|אטן|טיפול נמרץ|als/i, lead: 8 },
+  { kind: 'ניידת', re: /ניידת|אמבולנס/, lead: 7 },
+  { kind: 'משטרה', re: /משטרה/, lead: 5 },
+  { kind: 'כיבוי', re: /כיבוי|כבאות/, lead: 5 },
+];
+
+function toEvents(texts: string[] | UnitEvent[]): UnitEvent[] {
+  if (!texts.length) return [];
+  if (typeof texts[0] === 'string') return (texts as string[]).map((text, i) => ({ text, minute: i * 2 }));
+  return texts as UnitEvent[];
+}
+
+export function deriveUnits(input: string[] | UnitEvent[]): Unit[] {
   const out: Unit[] = [];
-  texts.forEach((txt, i) => {
-    if (!VERBS.test(txt) || NEGATED.test(txt)) return;
-    const add = (kind: string, lead: number) => {
-      if (!out.some((u) => u.kind === kind)) out.push({ kind, eta: i * 2 + lead });
-    };
-    if (/אט"ן|אטן|als|טיפול נמרץ/i.test(txt)) add('אט"ן', 8);
-    if (/אמבולנס|ניידת/.test(txt)) add('ניידת', 7);
-    if (/משטרה/.test(txt)) add('משטרה', 5);
-    if (/כיבוי|כבאות/.test(txt)) add('כיבוי', 5);
-  });
+  for (const ev of toEvents(input)) {
+    if (NEGATED.test(ev.text)) continue;
+    // פיצול לפסוקיות: הזעקה נספרת רק כשהבקשה והסוג באותה פסוקית
+    for (const clause of ev.text.split(/[.!?,;\n]|(?:\sו(?=\S))/)) {
+      if (!REQUEST.test(clause)) continue;
+      for (const { kind, re, lead } of KINDS) {
+        if (!re.test(clause)) continue;
+        if (!out.some((u) => u.kind === kind)) out.push({ kind, eta: ev.minute + lead });
+      }
+    }
+  }
   return out;
 }
 
@@ -31,5 +48,9 @@ export function describeUnits(units: Unit[], clock: number): string {
         : `${u.kind} — הוזעקה, תגיע בדקה ${u.eta}, כלומר בעוד ${u.eta - clock} דקות`
     )
     .join('; ');
-  return `יחידות שהוזעקו (נתון מחייב, זכור אותן לאורך כל התרחיש): ${lines}. שעון התרחיש: דקה ${clock}.\n\n`;
+  const arrived = units.some((u) => u.eta <= clock);
+  const tail = arrived
+    ? ' יחידה שכבר הגיעה — אם נשאל עליה, אמור שהיא בשטח; אין להשיב עליה בזמן נסיעה לבית החולים, ואין להמציא יחידה שלא הוזעקה.'
+    : '';
+  return `יחידות שהוזעקו (נתון מחייב, זכור אותן לאורך כל התרחיש): ${lines}. שעון התרחיש: דקה ${clock}.${tail}\n\n`;
 }

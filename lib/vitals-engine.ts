@@ -46,17 +46,18 @@ export function progressionFactor(seed: number): number {
   return 0.7 + frac * 0.6;
 }
 
-/** דקת התפתחות חזה אוויר בלחץ — קבועה לתרחיש, בין 7 ל-11 דקות */
+/** דקת התפתחות חזה אוויר בלחץ — קבועה לתרחיש, בין 15 ל-22 דקות */
 export function tensionMinute(seed: number): number {
   const x = Math.sin((seed % 7919) * 1.7) * 10000;
   const frac = x - Math.floor(x);
-  return 7 + Math.round(frac * 4);
+  // חלון 15-22 דקות: trainee שעושה סקר מסודר (2+ דקות לתור) עדיין מספיק לאטום לפני התפתחות לחץ
+  return 15 + Math.round(frac * 7);
 }
 
 // ── זיהוי פעולות ───────────────────────────────────────────────────────────
 const NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,24}(מניח|הנחתי|שמתי|שם|מאטם|אוטם|מחבר|נותן|מרים|מסיר|מזעיק|אשרמן|שסתום)/;
 const SEAL_ON = /(אשרמן|שסתום|אוטם|אטימה|מכסה את הפצע)/;
-const SEAL_OFF = /(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק)[^.!?\n]{0,18}(אשרמן|שסתום|אטימה)/;
+const SEAL_OFF = /(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק|מוריד|הוריד|הורדתי|מורידה)[^.!?\n]{0,18}(אשרמן|שסתום|אטימה)/;
 const OXYGEN = /חמצן/;
 const OXYGEN_NEG = /(ללא|בלי|אין)\s+חמצן/;
 const FLUIDS = /(עירוי|נוזלים|קו\s*וריד|פותח\s*וריד|מתחיל\s*נוזלים|מזרים)/;
@@ -146,10 +147,11 @@ export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
 
     // אטם שהונח לפני התפתחות לחץ: ההידרדרות נעצרת והמדדים מתייצבים
     if (sealHeldEarly && p.sealOn !== undefined && m > p.sealOn) {
-      spo2 += RATE_OPEN.spo2 * f + (m - p.sealOn <= 4 ? 0.6 : 0);
-      sys += RATE_OPEN.sys * f;
-      hr -= RATE_OPEN.hr * f;
-      rr -= RATE_OPEN.rr * f;
+      // האטם עוצר את הדליפה; המדדים מטפסים בחזרה לערכי הבסיס ואז מתייצבים — לא משתפרים מעבר להם
+      if (spo2 < BASE.spo2 + 3) spo2 += RATE_OPEN.spo2 * f + (m - p.sealOn <= 4 ? 0.6 : 0);
+      if (sys < BASE.sys - 1) sys += RATE_OPEN.sys * f;
+      if (hr > BASE.hr + 4) hr -= RATE_OPEN.hr * f;
+      if (rr > BASE.rr + 2) rr -= RATE_OPEN.rr * f;
     }
 
     // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים
@@ -167,10 +169,10 @@ export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
 
     // פינוי: עצירת ההידרדרות והתאוששות חלקית — הפתרון ברמת BLS
     if (evacNow) {
-      spo2 += 0.6;
-      sys += 0.8;
-      hr -= 0.8;
-      rr -= 0.5;
+      if (spo2 < BASE.spo2 + 3) spo2 += 0.6;
+      if (sys < BASE.sys - 1) sys += 0.8;
+      if (hr > BASE.hr + 4) hr -= 0.8;
+      if (rr > BASE.rr + 2) rr -= 0.5;
     }
   }
 
