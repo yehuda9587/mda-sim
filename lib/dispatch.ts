@@ -2,11 +2,13 @@
 export interface Unit { kind: string; eta: number }
 
 const VERBS = /(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל|צריך אט|צריך ניידת)/;
+// שלילה: "לא מזעיק", "אין צורך באט\"ן", "בלי ניידת" — לא נספרות כהזעקה
+const NEGATED = /(לא|אין|בלי|אל)\s+(\S+\s+){0,2}(מבקש|מזעיק|מזמין|קורא|תזעיק|להזעיק|תקפיץ|תזמין|תנייד|צריך)/;
 
 export function deriveUnits(texts: string[]): Unit[] {
   const out: Unit[] = [];
   texts.forEach((txt, i) => {
-    if (!VERBS.test(txt)) return;
+    if (!VERBS.test(txt) || NEGATED.test(txt)) return;
     const add = (kind: string, lead: number) => {
       if (!out.some((u) => u.kind === kind)) out.push({ kind, eta: i * 2 + lead });
     };

@@ -1,5 +1,7 @@
 // מנוע מדדים דטרמיניסטי לפיילוט: פצע חודר בחזה.
-// הפציעה מכתיבה את קצב ההידרדרות; פעולה נכונה משנה את הקצב, לא את הכיוון.
+// עיקרון: הפציעה מכתיבה את ההידרדרות; פעולה נכונה משנה את הקצב, לא את הכיוון.
+// v3 (אחרי ביקורת Claude/GPT): חישוב צעד-צעד עם זמן לכל פעולה, זיהוי פעולות מובנה עם שלילה,
+// מודל אשרמן עם מצב פתוח/חסום, התפתחות חזה אוויר בלחץ, ואין תקרת סטורציה מלאכותית.
 export interface Vitals {
   minute: number;
   rr: number;
@@ -10,16 +12,23 @@ export interface Vitals {
   consciousness: string;
 }
 
+export interface ActionEvent {
+  minute: number;
+  text: string;
+}
+
 export interface EngineInput {
   seed: number;
   minutes: number;
-  actions: string[]; // מילות מפתח שהמשתמש ביצע
+  /** רשימת הודעות המשתמש. מחרוזות = מרווח 2 דקות בין הודעה להודעה (תאימות לאחור). */
+  actions: string[] | ActionEvent[];
 }
 
 const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
 
-// קצב התדרדרות בדקה, לפני פעולות
-const RATE = { rr: 1.0, hr: 2, sys: 1.2, spo2: 0.8 };
+// קצב התדרדרות בדקה לפני התפתחות לחץ, ואחריה
+const RATE_OPEN = { rr: 0.7, hr: 1.5, sys: 0.3, spo2: 0.5 };
+const RATE_TENSION = { rr: 1.0, hr: 2.0, sys: 1.5, spo2: 1.0 };
 
 export function seedFromString(s: string): number {
   let h = 2166136261;
@@ -37,43 +46,146 @@ export function progressionFactor(seed: number): number {
   return 0.7 + frac * 0.6;
 }
 
-const has = (actions: string[], re: RegExp) => actions.some((a) => re.test(a));
+/** דקת התפתחות חזה אוויר בלחץ — קבועה לתרחיש, בין 7 ל-11 דקות */
+export function tensionMinute(seed: number): number {
+  const x = Math.sin((seed % 7919) * 1.7) * 10000;
+  const frac = x - Math.floor(x);
+  return 7 + Math.round(frac * 4);
+}
 
+// ── זיהוי פעולות ───────────────────────────────────────────────────────────
+const NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,24}(מניח|הנחתי|שמתי|שם|מאטם|אוטם|מחבר|נותן|מרים|מסיר|מזעיק|אשרמן|שסתום)/;
+const SEAL_ON = /(אשרמן|שסתום|אוטם|אטימה|מכסה את הפצע)/;
+const SEAL_OFF = /(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק)[^.!?\n]{0,18}(אשרמן|שסתום|אטימה)/;
+const OXYGEN = /חמצן/;
+const OXYGEN_NEG = /(ללא|בלי|אין)\s+חמצן/;
+const FLUIDS = /(עירוי|נוזלים|קו\s*וריד|פותח\s*וריד|מתחיל\s*נוזלים|מזרים)/;
+const LEG_RAISE = /(מרים|הרים|הרמת|מגביה)[^.!?\n]{0,14}רגל/;
+const EVAC = /(מעלה לאמבולנס|מתחיל לפנות|מפנה|פינוי לבית|מעלה לאלונקה|בדרך לבית החולים)/;
+
+interface Parsed {
+  oxygen?: number; // דקה ראשונה של חמצן
+  sealOn?: number;
+  sealOff?: number;
+  fluids?: number;
+  evac?: number;
+}
+
+function toEvents(actions: string[] | ActionEvent[]): ActionEvent[] {
+  if (!actions.length) return [];
+  if (typeof actions[0] === 'string') {
+    return (actions as string[]).map((text, i) => ({ minute: i * 2, text }));
+  }
+  return actions as ActionEvent[];
+}
+
+export function parseActions(actions: string[] | ActionEvent[]): Parsed {
+  const events = toEvents(actions);
+  const p: Parsed = {};
+  for (const e of events) {
+    const txt = e.text || '';
+    const negated = NEG.test(txt);
+    if (p.oxygen === undefined && OXYGEN.test(txt) && !OXYGEN_NEG.test(txt)) p.oxygen = e.minute;
+    if (SEAL_OFF.test(txt)) {
+      if (p.sealOff === undefined) p.sealOff = e.minute;
+      continue;
+    }
+    if (p.sealOn === undefined && !negated && SEAL_ON.test(txt)) p.sealOn = e.minute;
+    if (p.fluids === undefined && !negated && FLUIDS.test(txt)) p.fluids = e.minute;
+    if (p.evac === undefined && EVAC.test(txt)) p.evac = e.minute;
+  }
+  return p;
+}
+
+/** האם המנוע מנהל את התרחיש. שדה engine בתרחיש גובר על זיהוי לפי שם. */
+export function engineApplies(scenario: any): boolean {
+  if (scenario && typeof scenario.engine === 'string') return scenario.engine === 'penetrating-chest';
+  const name = String(scenario?.name ?? '');
+  return /פגיעה בחזה/.test(name);
+}
+
+// ── סימולציה צעד-צעד ───────────────────────────────────────────────────────
 export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
   const f = progressionFactor(seed);
-  const t = Math.max(0, minutes);
+  const t = Math.max(0, Math.round(minutes));
+  const tTension = tensionMinute(seed);
+  const p = parseActions(actions);
 
-  const asherman = has(actions, /אשרמן|שסתום|אוטם את הפצע|אוטם/i);
-  const oxygen = has(actions, /חמצן/);
-  const fluids = has(actions, /נוזלים|עירוי|וריד/);
-  const legRaise = has(actions, /מרים רגל|הרמת רגל|רגליים/);
+  // האם האטם הונח לפני שהתפתח לחץ — ואז הלחץ לא מתפתח; אחרת הוא ממשיך עד פינוי
+  const sealedEarly = p.sealOn !== undefined && p.sealOn < tTension;
+  const raised = p.sealOff !== undefined && p.sealOn !== undefined && p.sealOff >= p.sealOn;
+  const sealed = p.sealOn !== undefined && !raised && (p.sealOff === undefined || p.sealOff > t);
+  const evacuated = p.evac !== undefined && p.evac <= t;
 
-  // סטורציה: חמצן מתקן מהר (בתוך דקה-שתיים), האשרמן מונע הידרדרות חוזרת
-  let spo2: number;
-  if (asherman) {
-    spo2 = BASE.spo2 + Math.min(6, t * 0.5);
-  } else {
-    spo2 = BASE.spo2 - RATE.spo2 * f * t;
+  let spo2 = BASE.spo2;
+  let sys = BASE.sys;
+  let hr = BASE.hr;
+  let rr = BASE.rr;
+  let oxygenGain = 0;
+
+  for (let m = 1; m <= t; m++) {
+    const evacNow = p.evac !== undefined && m >= p.evac;
+    // הרמת אטם שהונח מוקדם מחזירה את הפצע לפתוח — ההידרדרות חוזרת
+    const sealHeldEarly = sealedEarly && !(raised && m > (p.sealOff ?? Infinity));
+    const tensionActive = !sealHeldEarly && m >= tTension;
+    const rate = tensionActive ? RATE_TENSION : RATE_OPEN;
+
+    // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול)
+    if (!evacNow) {
+      spo2 -= rate.spo2 * f;
+      sys -= rate.sys * f;
+      hr += rate.hr * f;
+      rr += rate.rr * f;
+    }
+
+    // חמצן: עלייה של 3-4 נקודות תוך דקה-שתיים, ואז שמירה (בלי תקרה קשיחה)
+    if (p.oxygen !== undefined && m > p.oxygen && oxygenGain < 4) {
+      spo2 += 2;
+      oxygenGain += 2;
+    }
+
+    // אטם שהונח לפני התפתחות לחץ: ההידרדרות נעצרת והמדדים מתייצבים
+    if (sealHeldEarly && p.sealOn !== undefined && m > p.sealOn) {
+      spo2 += RATE_OPEN.spo2 * f + (m - p.sealOn <= 4 ? 0.6 : 0);
+      sys += RATE_OPEN.sys * f;
+      hr -= RATE_OPEN.hr * f;
+      rr -= RATE_OPEN.rr * f;
+    }
+
+    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים
+    if (raised && !sealedEarly && m > (p.sealOff ?? Infinity) && m - (p.sealOff ?? 0) <= 6) {
+      spo2 += 1.5;
+      sys += 1.5;
+      hr -= 1.2;
+      rr -= 0.8;
+    }
+
+    // נוזלים: רק כשיש ירידה בלחץ
+    if (p.fluids !== undefined && m > p.fluids && sys < 90 && !evacNow) {
+      sys += 0.8;
+    }
+
+    // פינוי: עצירת ההידרדרות והתאוששות חלקית — הפתרון ברמת BLS
+    if (evacNow) {
+      spo2 += 0.6;
+      sys += 0.8;
+      hr -= 0.8;
+      rr -= 0.5;
+    }
   }
-  if (oxygen) spo2 = Math.max(spo2, 93); // תיקון מהיר עם מסכת חמצן
+
   spo2 = Math.min(97, Math.max(70, spo2));
-
-  // דופק ונשימות מואטים כשהטיפול נכון — אחרת הם ממשיכים לטפס
-  const hrRate = RATE.hr * (asherman ? 0.5 : 1) * (oxygen ? 0.8 : 1);
-  const rrRate = RATE.rr * (asherman ? 0.5 : 1);
-  const hr = Math.min(150, BASE.hr + hrRate * f * t);
-  let sys = Math.max(60, BASE.sys - RATE.sys * f * t);
-  if (asherman) sys = Math.min(BASE.sys, sys + RATE.sys * f * t * 0.5); // איטום הפצע החודר משפר החזר ורידי ומחזיר חלק מהלחץ
-  if (fluids) sys = Math.min(110, sys + 6);
-  if (legRaise) sys = Math.min(110, sys + 4);
+  sys = Math.min(110, Math.max(60, sys));
+  hr = Math.min(150, Math.max(60, hr));
+  rr = Math.min(40, Math.max(8, rr));
   const dia = Math.max(35, Math.min(70, Math.round(sys * 0.62)));
-  const rr = Math.min(40, BASE.rr + rrRate * f * t);
 
+  // הכרה נגזרת גם מסטורציה וגם מלחץ דם — לא מלחץ דם בלבד
   const consciousness =
-    sys < 75 ? 'מגיב לכאב (P)' : sys < 90 ? 'מגיב לקול (V)' : 'ערני (A)';
+    spo2 < 80 || sys < 75 ? 'מגיב לכאב (P)' : spo2 < 88 || sys < 90 ? 'מגיב לקול (V)' : 'ערני (A)';
 
   return {
-    minute: Math.round(t),
+    minute: t,
     rr: Math.round(rr),
     hr: Math.round(hr),
     sys: Math.round(sys),
@@ -87,8 +199,20 @@ export function describeVitals(v: Vitals): string {
   return `דקה ${v.minute}: נשימות ${v.rr} בדקה, דופק ${v.hr}, לחץ דם ${v.sys}/${v.dia}, סטורציה ${v.spo2}%, הכרה ${v.consciousness}`;
 }
 
-/** האם התרחיש בכלל מנוהל על ידי המנוע */
-export function engineApplies(scenario: any): boolean {
-  const name = String(scenario?.name ?? '');
-  return /פגיעה בחזה|חודר/.test(name);
+/** יומן אירועים שהקוד מייצר — הבסיס להסבר סיבתיות בסיכום */
+export function describeTimeline(seed: number, minutes: number, actions: string[] | ActionEvent[]): string {
+  const p = parseActions(actions);
+  const parts: string[] = [];
+  const mark = (label: string, m?: number) => {
+    if (m !== undefined) parts.push(`${label} בדקה ${m}`);
+  };
+  mark('חמצן', p.oxygen);
+  mark('אשרמן', p.sealOn);
+  mark('הרמת אשרמן', p.sealOff);
+  mark('נוזלים', p.fluids);
+  mark('פינוי', p.evac);
+  const tTension = tensionMinute(seed);
+  const sealedEarly = p.sealOn !== undefined && p.sealOn < tTension;
+  const events = parts.length ? `אירועים: ${parts.join(', ')}. ` : '';
+  return `${events}חזה אוויר בלחץ ${sealedEarly ? 'נמנע (אטם לפני דקה ' + tTension + ')' : 'התפתח בדקה ' + tTension}. סוף המעקב: ${describeVitals(computeVitals({ seed, minutes, actions }))}`;
 }
