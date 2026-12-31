@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
-import { deriveUnits, describeUnits } from '@/lib/dispatch';
+import { deriveUnits, describeUnits, dispatchWithoutUnit } from '@/lib/dispatch';
 import { computeVitals, describeVitals, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
@@ -73,6 +73,16 @@ function extractCaseDescription(raw: string): string {
   return lines.length === 0 ? raw.trim() : lines.slice(-3).join('\n').trim();
 }
 
+/** תשובה דטרמיניסטית בזרם — לשערים שהבוחן לא אמור לעקוף */
+function textResponse(text: string, scenario: object): Response {
+  return new Response(text + '\n', {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Scenario': encodeURIComponent(JSON.stringify(scenario)),
+    },
+  });
+}
+
 function stripInjected(text: string): string {
   return text.replace(/^דגשים לסימולציה:[^\n]*\n\n/, '').trim();
 }
@@ -119,7 +129,13 @@ export async function POST(req: NextRequest) {
       : undefined;
     const actionsRaw: string[] | { text: string; minute: number }[] = turns && turns.length ? turns : userTexts;
     const actions: string[] | { text: string; minute: number }[] = woundGate ? (actionsRaw as any[]).filter((a) => !SEAL_APPLY.test(typeof a === 'string' ? a : String(a?.text ?? ''))) : actionsRaw;
-    const units = deriveUnits(actions);
+    // היחידות שהלקוח עוקב אחריהן (ומכריז על הגעתן) גוברות; אחרת נגזרות מהפעולות עם שעון התרחיש
+    const clientUnits = Array.isArray(body.units)
+      ? (body.units as any[])
+          .filter((u) => u && typeof u.kind === 'string' && typeof u.eta === 'number')
+          .map((u) => ({ kind: String(u.kind), eta: Number(u.eta) }))
+      : [];
+    const units = clientUnits.length ? clientUnits : deriveUnits(actions, clock);
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -127,16 +143,28 @@ export async function POST(req: NextRequest) {
       ? ((): object => {
           const data = medicalData as any;
           const pool = [...(data.scenarios || []), ...(data.trauma_mechanisms || [])];
-          return pool.find((s: any) => /פגיעה בחזה/.test(String(s?.name))) ?? getRandomScenario();
+          // לפי תג engine ולא לפי שם — שינוי שם לא מכבה את המנוע
+          return pool.find((s: any) => engineApplies(s)) ?? getRandomScenario();
         })()
       : body.scenario ?? getRandomScenario();
     const systemPrompt = buildSystemPrompt(scenario);
     const history = buildGeminiHistory(messages);
 
+    // שער הזעקה בלי שם יחידה: "מזעיק." אינו הזעקה — שואלים איזו יחידה במקום להשיב "הבנתי"
+    if (!isFirstMessage && phase !== 'summary' && dispatchWithoutUnit(lastUserMsg)) {
+      return textResponse('איזו יחידה להזעיק? כתוב ניידת / אט"ן / משטרה / כיבוי.', scenario);
+    }
+    // שער שאלת פרוטוקול: הבוחן מנהל תרחיש, לא מלמד פרוטוקול באמצע
+    const PROTOCOL_Q = /(מותר|בסמכות|אסור לי|רשאי|הפרוטוקול|לפי האוגדן|לפי הספר|לפי הנהלים)/;
+    if (!isFirstMessage && phase !== 'summary' && lastUserMsg.includes('?') && PROTOCOL_Q.test(lastUserMsg)) {
+      return textResponse('שאלות פרוטוקול והרשאה נבדקות בסיכום. בינתיים — מה הפעולה הבאה בשטח?', scenario);
+    }
+
    const summaryPrompt = `המשתמש סיים את התרחיש.
 האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
 הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
-${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון מחייב, מיוצר בקוד): ${describeTimeline(seed, clock, actions, sealOverride)}.
+${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון מחייב, מיוצר בקוד): ${describeTimeline(seed, clock, actions, sealOverride, clock)}.
+רשימת היחידות שתועדו בתרחיש: ${units.length ? units.map((u) => `${u.kind} (הגעה בדקה ${u.eta})`).join(', ') : 'אין'}. אין לזכות על חבירה, מסירה או דיווח ליחידה שאינה ברשימה, ואין לייחס למתרגל אי-ביצוע של פעולה לפני הדקה שבה היא מופיעה ביומן.
 בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר, ואסור לייחס את ההידרדרות לעיכוב בביצוע פעולה – עיכוב כזה נכתב ב"מה חסר" בלבד. אם המדדים ביומן התייצבו או השתפרו — כתוב במפורש שלא הייתה הידרדרות או שהיא נעצרה, ואל תתאר הידרדרות שאינה ביומן.` : ''}
 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
@@ -148,8 +176,8 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
    const unitsNote = describeUnits(units, clock);
    const vitalsBlock = engineApplies(scenario)
       ? (() => {
-          const v = computeVitals({ seed, minutes: clock, actions, sealOverride });
-          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש.\n\n`;
+          const v = computeVitals({ seed, minutes: clock, actions, sealOverride, clock });
+          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש, בדיוק במספרים שכאן. מדד שנשאל ולא נמדד בתור הזה — חזור על הערך האחרון עם הדקה שלו.\n\n`;
         })()
       : '';
    const woundNote = woundGate ? 'המתרגל מניח אשרמן אבל לא איתר פצע בבית החזה (לא הפשיט ולא בדק את החזה). אמור רק: "לא זוהה פצע בבית החזה." אל תדריך אותו מה לעשות, אל תזכה בפעולה ואל תתאר הנחה של אטם.\n\n' : '';
