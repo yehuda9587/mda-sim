@@ -30,6 +30,7 @@ export default function MdaSimulator() {
   // שעון תרחיש ויחידות שהוזעקו — כדי שזמני הגעה יהיו עקביים ולא יומצאו
   const [clock, setClock] = useState(0);
   const [units, setUnits] = useState<{ kind: string; eta: number }[]>([]);
+  const [seed, setSeed] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -106,6 +107,7 @@ export default function MdaSimulator() {
     setDiagnosis(null);
     setClock(0);
     setUnits([]);
+    setSeed(Math.floor(Math.random() * 1000000));
     setLoading(true);
     try {
       const res = await fetch('/api/chat', {
@@ -199,7 +201,7 @@ export default function MdaSimulator() {
           scenario: lockedScenario,
           ...(isDiagnosisTurn
             ? { phase: 'summary', diagnosis: trimmed, userActions }
-            : { checkedStages, clock: nextClock, units: nextUnits, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
+            : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
       await handleStream(res);
