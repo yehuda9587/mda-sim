@@ -214,7 +214,10 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
           } else {
             // בשיחה שוטפת משתמשים בבאפר כדי למנוע קטיעה של Regex באמצע מילה
             let lineBuffer = '';
+            const streamStart = Date.now();
             for await (const chunk of streamResult.stream) {
+              // תקרה קשיחה: לא מחזיקים חיבור פתוח יותר מ-25 שניות
+              if (Date.now() - streamStart > 25000) break;
               const text = chunk.text();
               if (!text) continue;
 
