@@ -39,6 +39,7 @@ export default function MdaSimulator() {
   const scrollRef = useRef<HTMLDivElement>(null);
   // מונע שליחה כפולה של אותה הודעה (לחיצה כפולה / Enter כפול)
   const sendingRef = useRef(false);
+  const clockRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // השיחה פעילה אם יש תרחיש נעול, או שכבר התחלנו (גם אם הכותרת X-Scenario לא הגיעה)
@@ -146,6 +147,7 @@ export default function MdaSimulator() {
     setDiagnosisPhase('none');
     setDiagnosis(null);
     setClock(0);
+    clockRef.current = 0;
     setUnits([]);
     const newSeed = Math.floor(Math.random() * 1000000);
     setSeed(newSeed);
@@ -229,7 +231,9 @@ export default function MdaSimulator() {
     // השעון מתקדם לפי הזמן האמיתי שעל המסך, ובכל מקרה לא יותר מ-2 דקות לתור
     // כל תור מקדם לפחות 2 דקות תרחיש; זמן אמת מוסיף עד 3 דקות נוספות לתור
     const realMinutes = Math.floor(seconds / 60);
-    const nextClock = Math.min(Math.max(clock + 2, realMinutes), clock + 5);
+    const baseClock = Math.max(clockRef.current, clock);
+    const nextClock = Math.min(Math.max(baseClock + 2, realMinutes), baseClock + 5);
+    clockRef.current = nextClock;
     setClock(nextClock);
     // דקת התרחיש של כל הודעת משתמש — המנוע צריך זמן לכל פעולה, לא מרווח קבוע
     const nextMinutes = [...userMinutes, nextClock];
