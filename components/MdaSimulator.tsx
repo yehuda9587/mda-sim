@@ -215,6 +215,9 @@ export default function MdaSimulator() {
         body: JSON.stringify({
           messages: updated,
           scenario: lockedScenario,
+          seal: typeof window !== 'undefined'
+            ? (new URLSearchParams(window.location.search).get('seal') as 'blocked' | 'ok' | null) ?? undefined
+            : undefined,
           turns: updated
             .filter(m => m.role === 'user')
             .map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })),
