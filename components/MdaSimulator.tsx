@@ -177,6 +177,7 @@ export default function MdaSimulator() {
     } finally {
       setLoading(false);
       sendingRef.current = false;
+      sendingRef.current = false;
     }
   };
 
