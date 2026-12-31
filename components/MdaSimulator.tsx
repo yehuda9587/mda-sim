@@ -107,13 +107,19 @@ export default function MdaSimulator() {
     setDiagnosis(null);
     setClock(0);
     setUnits([]);
-    setSeed(Math.floor(Math.random() * 1000000));
+    const newSeed = Math.floor(Math.random() * 1000000);
+    setSeed(newSeed);
     setLoading(true);
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: [initMsg], scenario: null }),
+        body: JSON.stringify({
+          messages: [initMsg],
+          scenario: null,
+          pilot: typeof window !== 'undefined' && window.location.search.includes('pilot'),
+          seed: newSeed,
+        }),
       });
       const raw = res.headers.get('X-Scenario');
       if (raw) setLockedScenario(JSON.parse(decodeURIComponent(raw)));
