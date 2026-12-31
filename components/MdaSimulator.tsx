@@ -103,11 +103,23 @@ export default function MdaSimulator() {
     setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
     let full = '';
     const dec = new TextDecoder();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      full += dec.decode(value, { stream: true });
-      setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
+    // שומר סף: אם הזרמה נתקעת (אין בייטים), סוגרים אותה ולא משאירים את המסך תקוע
+    let lastByte = Date.now();
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastByte > 15000) {
+        try { reader.cancel(); } catch {}
+      }
+    }, 3000);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        lastByte = Date.now();
+        full += dec.decode(value, { stream: true });
+        setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
+      }
+    } finally {
+      clearInterval(watchdog);
     }
     if (!full.trim()) {
       // תור בלי תשובה גלויה — מציגים שגיאה גלויה במקום מסך שקט
