@@ -155,6 +155,24 @@ export function isPermissionQuestion(text: string): boolean {
   return text.includes('?') && PERMISSION.test(text);
 }
 
+/** כל אירועי האטם לפי הסדר — הנחה, הרמה, הנחה מחדש */
+export function sealTimeline(events: ActionEvent[]): { minute: number; on: boolean }[] {
+  const out: { minute: number; on: boolean }[] = [];
+  for (const e of events) {
+    for (const c of clauses(e.text)) {
+      if (isQuestionOnly(c) || NOT_YET.test(c)) continue;
+      const off = SEAL_OFF.exec(c);
+      if (off && !negatedBefore(c, off.index)) {
+        out.push({ minute: e.minute, on: false });
+        continue;
+      }
+      const on = SEAL_ON.exec(c);
+      if (on && !negatedBefore(c, on.index)) out.push({ minute: e.minute, on: true });
+    }
+  }
+  return out.sort((a, b) => a.minute - b.minute);
+}
+
 /** האם הפסוקית הזו היא הנחת אשרמן בפועל (לא שאלה ולא שלילה) */
 export function appliesSeal(text: string): boolean {
   return firstActionMinute([{ text: String(text ?? ''), minute: 0 }], SEAL_ON) !== undefined;

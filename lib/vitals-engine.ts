@@ -12,6 +12,7 @@ import {
   oxygenMinute,
   SEAL_OFF,
   SEAL_ON,
+  sealTimeline,
 } from './action-parser';
 
 export type { ActionEvent };
@@ -98,6 +99,7 @@ export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean 
 }
 
 interface Parsed {
+  sealEvents?: { minute: number; on: boolean }[];
   oxygen?: number;
   oxygenLevel?: OxygenLevel;
   sealOn?: number;
@@ -133,6 +135,7 @@ export function parseActions(actions: string[] | ActionEvent[], clock = 0): Pars
     p.oxygen = oxy.minute;
     p.oxygenLevel = oxy.level;
   }
+  p.sealEvents = sealTimeline(events);
   p.sealOff = firstActionMinute(events, SEAL_OFF);
   p.sealOn = firstActionMinute(events, SEAL_ON);
   p.fluids = firstActionMinute(events, FLUIDS);
@@ -157,7 +160,8 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
 
   // מסתם שנחסם: האטם עצמו יוצר לחץ כלוא — זה המקרה האקראי (כ-25%)
   const blocked = valveBlocks(seed, sealOverride);
-  const raised = p.sealOff !== undefined && p.sealOn !== undefined && p.sealOff > p.sealOn;
+  const sealEvents = p.sealEvents ?? [];
+  const firstSealOn = sealEvents.find((e) => e.on)?.minute ?? p.sealOn;
   const evacuated = p.evac !== undefined && p.evac <= t;
 
   let spo2 = BASE.spo2;
@@ -175,15 +179,18 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m > p.evac;
-    const sealOnNow = p.sealOn !== undefined && m > p.sealOn;
-    const raisedNow = raised && m > (p.sealOff ?? Infinity);
+    // מצב האטם לפי האירוע האחרון לפני הדקה הזו — כך הרמה והנחה מחדש עובדות
+    const lastSeal = [...sealEvents].reverse().find((e) => e.minute < m);
+    const sealOnNow = lastSeal ? lastSeal.on : false;
+    const liftedNow = sealEvents.some((e) => !e.on && e.minute < m);
+    const raisedNow = liftedNow && !sealOnNow;
     // מסתם חסום: הלחץ מתפתח שלוש דקות אחרי הנחת האטם, גם אם הונח מוקדם
-    const tensionStart = blocked && p.sealOn !== undefined ? Math.min(tTension, p.sealOn + 3) : tTension;
+    const tensionStart = blocked && firstSealOn !== undefined ? Math.min(tTension, firstSealOn + 3) : tTension;
     // אטם תקין שהונח לפני הלחץ — עוצר אותו; הרמה מחזירה את הפצע לפתוח
-    const sealHeldEarly = !blocked && sealOnNow && !raisedNow && p.sealOn !== undefined && p.sealOn < tensionStart;
+    const sealHeldEarly = !blocked && sealOnNow && firstSealOn !== undefined && firstSealOn < tensionStart;
     const tensionActive = !sealHeldEarly && m >= tensionStart;
     // אוויר כלוא exists רק אם המסתם נחסם, או אם האטם הונח אחרי שהלחץ כבר התפתח
-    const trappedAir = blocked || (p.sealOn !== undefined && p.sealOn >= tensionStart);
+    const trappedAir = blocked || (firstSealOn !== undefined && firstSealOn >= tensionStart);
     // קצב הלחץ מאיץ עם הזמן; הקצב הפתוח נשאר לינארי
     // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת
     const relieved = raisedNow && trappedAir;
@@ -202,8 +209,9 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     }
 
     // תמונות המצב נלכדות אחרי הירידה של הדקה שבה בוצע הטיפול
-    if (p.sealOn !== undefined && m === p.sealOn + 1 && !atSeal) atSeal = { spo2, sys, hr, rr };
+    if (sealOnNow && !atSeal) atSeal = { spo2, sys, hr, rr };
     if (relieved && !atRelief) atRelief = { spo2, sys, hr, rr };
+    if (!relieved && atRelief) atRelief = undefined; // הנחה מחדש: שחרור חדש ילכד תמונת מצב חדשה
     if (evacNow && !atEvac) atEvac = { spo2, sys, hr, rr };
     if (p.oxygen !== undefined && m === p.oxygen + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
     // עוגן התקרה מתעדכן כשהפצע מטופל — אחרת חמצן מאוחר ננעל לתקרה נמו�וכה לתמיד
@@ -285,11 +293,12 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   };
 }
 
-export function describeVitals(v: Vitals): string {
-  // בטווח טרום-דום לא מציגים מספר רגיל — מכשיר לא מודד אמין שם, וזה גם מה שהמתרגל צריך להבין
-  const spo2 = v.spo2 < 70 ? '<70% (אין קריאה אמינה)' : `${v.spo2}%`;
-  const bp = v.sys < 60 ? `לא נמדד (הלם עמוק, טרום-דום)` : `${v.sys}/${v.dia}`;
-  const hr = v.hr >= 160 ? 'מהיר מאוד, לא נספר' : String(v.hr);
+export function describeVitals(v: Vitals, opts: { repeat?: boolean } = {}): string {
+  // בטווח טרום-דום מדידה ראשונה אינה נותנת קריאה אמינה; מדידה חוזרת כן מחזירה ערך (אישור יהודה 31.12)
+  const repeat = opts.repeat === true;
+  const spo2 = v.spo2 < 70 && !repeat ? '<70% (אין קריאה אמינה)' : `${v.spo2}%`;
+  const bp = v.sys < 60 && !repeat ? `לא נמדד (הלם עמוק, טרום-דום)` : `${v.sys}/${v.dia}`;
+  const hr = v.hr >= 160 && !repeat ? 'מהיר מאוד, לא נספר' : String(v.hr);
   return `דקה ${v.minute}: נשימות ${v.rr} בדקה, דופק ${hr}, לחץ דם ${bp}, סטורציה ${spo2}, הכרה ${v.consciousness}`;
 }
 
