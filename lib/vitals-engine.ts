@@ -19,7 +19,7 @@ export interface EngineInput {
 const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
 
 // קצב התדרדרות בדקה, לפני פעולות
-const RATE = { rr: 0.4, hr: 2, sys: 1.2, spo2: 0.8 };
+const RATE = { rr: 1.0, hr: 2, sys: 1.2, spo2: 0.8 };
 
 export function seedFromString(s: string): number {
   let h = 2166136261;
@@ -48,23 +48,26 @@ export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
   const fluids = has(actions, /נוזלים|עירוי|וריד/);
   const legRaise = has(actions, /מרים רגל|הרמת רגל|רגליים/);
 
-  // סטורציה: האשרמן עוצר את הצניחה ומתחיל שיפור איטי; חמצן מעלה תקרה
+  // סטורציה: חמצן מתקן מהר (בתוך דקה-שתיים), האשרמן מונע הידרדרות חוזרת
   let spo2: number;
   if (asherman) {
     spo2 = BASE.spo2 + Math.min(6, t * 0.5);
   } else {
     spo2 = BASE.spo2 - RATE.spo2 * f * t;
   }
-  if (oxygen) spo2 += 4;
+  if (oxygen) spo2 = Math.max(spo2, 93); // תיקון מהיר עם מסכת חמצן
   spo2 = Math.min(97, Math.max(70, spo2));
 
-  const hr = Math.min(150, BASE.hr + RATE.hr * f * t);
+  // דופק ונשימות מואטים כשהטיפול נכון — אחרת הם ממשיכים לטפס
+  const hrRate = RATE.hr * (asherman ? 0.5 : 1) * (oxygen ? 0.8 : 1);
+  const rrRate = RATE.rr * (asherman ? 0.5 : 1);
+  const hr = Math.min(150, BASE.hr + hrRate * f * t);
   let sys = Math.max(60, BASE.sys - RATE.sys * f * t);
-  if (asherman) sys = Math.min(BASE.sys, sys + RATE.sys * f * t * 0.5); // עצירת הדימום מחזירה חצי מהאובדן
+  if (asherman) sys = Math.min(BASE.sys, sys + RATE.sys * f * t * 0.5); // איטום הפצע החודר משפר החזר ורידי ומחזיר חלק מהלחץ
   if (fluids) sys = Math.min(110, sys + 6);
   if (legRaise) sys = Math.min(110, sys + 4);
   const dia = Math.max(35, Math.min(70, Math.round(sys * 0.62)));
-  const rr = Math.min(40, BASE.rr + RATE.rr * f * t);
+  const rr = Math.min(40, BASE.rr + rrRate * f * t);
 
   const consciousness =
     sys < 75 ? 'מגיב לכאב (P)' : sys < 90 ? 'מגיב לקול (V)' : 'ערני (A)';
