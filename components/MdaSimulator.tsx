@@ -40,6 +40,7 @@ export default function MdaSimulator() {
   // מונע שליחה כפולה של אותה הודעה (לחיצה כפולה / Enter כפול)
   const sendingRef = useRef(false);
   const clockRef = useRef(0);
+  const minutesRef = useRef<number[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // השיחה פעילה אם יש תרחיש נעול, או שכבר התחלנו (גם אם הכותרת X-Scenario לא הגיעה)
@@ -148,6 +149,7 @@ export default function MdaSimulator() {
     setDiagnosis(null);
     setClock(0);
     clockRef.current = 0;
+    minutesRef.current = [];
     setUnits([]);
     const newSeed = Math.floor(Math.random() * 1000000);
     setSeed(newSeed);
@@ -236,7 +238,8 @@ export default function MdaSimulator() {
     clockRef.current = nextClock;
     setClock(nextClock);
     // דקת התרחיש של כל הודעת משתמש — המנוע צריך זמן לכל פעולה, לא מרווח קבוע
-    const nextMinutes = [...userMinutes, nextClock];
+    minutesRef.current = [...minutesRef.current, nextClock];
+    const nextMinutes = minutesRef.current;
     setUserMinutes(nextMinutes);
     const asksToDispatch = /(מבקש|מזעיק|מזמין|קורא|צריך|תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed) && !/(לא|אין|בלי)\s+(\S+\s+){0,2}(מבקש|מזעיק|צריך)/.test(trimmed);
     let nextUnits = units;
@@ -285,9 +288,9 @@ export default function MdaSimulator() {
             : undefined,
           turns: updated
             .filter(m => m.role === 'user')
-            .map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })),
+            .map((m, i) => ({ text: m.content, minute: minutesRef.current[i] ?? nextClock })),
           ...(isDiagnosisTurn
-            ? { phase: 'summary', diagnosis: effectiveDiagnosis, userActions, seed, clock: nextClock, turns: updated.filter(m => m.role === 'user').map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })) }
+            ? { phase: 'summary', diagnosis: effectiveDiagnosis, userActions, seed, clock: nextClock, turns: updated.filter(m => m.role === 'user').map((m, i) => ({ text: m.content, minute: minutesRef.current[i] ?? nextClock })) }
             : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
