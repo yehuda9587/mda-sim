@@ -177,7 +177,6 @@ export default function MdaSimulator() {
     } finally {
       setLoading(false);
       sendingRef.current = false;
-      sendingRef.current = false;
     }
   };
 
@@ -301,6 +300,7 @@ export default function MdaSimulator() {
       setMessages(prev => [...prev, { role: 'assistant', content: `שגיאה: ${err.message}` }]);
     } finally {
       setLoading(false);
+      sendingRef.current = false; // שחרור נעילה בכל סיום
     }
   };
 
