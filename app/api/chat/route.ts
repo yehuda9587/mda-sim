@@ -3,7 +3,7 @@ import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
 import { deriveUnits, describeUnits } from '@/lib/dispatch';
-import { computeVitals, describeVitals, engineApplies, seedFromString } from '@/lib/vitals-engine';
+import { computeVitals, describeVitals, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
@@ -95,7 +95,7 @@ export async function POST(req: NextRequest) {
    const summaryPrompt = `המשתמש סיים את התרחיש.
 האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
 הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
-${engineApplies(scenario) ? `ציר הזמן של המדדים (נתון מחייב): ${[0, Math.max(2, Math.round(clock / 2)), clock].filter((m, i, a) => a.indexOf(m) === i).map((m) => describeVitals(computeVitals({ seed, minutes: m, actions: userTexts }))).join(' → ')}.
+${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון מחייב, מיוצר בקוד): ${describeTimeline(seed, clock, userTexts)}.
 בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר, ואסור לייחס את ההידרדרות לעיכוב בביצוע פעולה – עיכוב כזה נכתב ב"מה חסר" בלבד.` : ''}
 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
