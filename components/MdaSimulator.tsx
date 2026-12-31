@@ -14,6 +14,48 @@ interface ScoreEntry {
 }
 
 const STORAGE_KEY = 'mda_sim_v5';
+
+// תצוגת טקסט הבוחן: כותרות ###, הדגשות **מודגש** ורשימות — בלי ספריות
+function inlineParts(text: string, keyBase: string) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+      <strong key={`${keyBase}-${i}`} className="font-black text-white">{part.slice(2, -2)}</strong>
+    ) : (
+      <span key={`${keyBase}-${i}`}>{part}</span>
+    )
+  );
+}
+
+function RichText({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <div className="space-y-1">
+      {lines.map((raw, i) => {
+        const line = raw.replace(/\s+$/, '');
+        if (!line.trim()) return <div key={i} className="h-1.5" />;
+        const heading = /^(#{1,6})\s*(.*)$/.exec(line);
+        if (heading) {
+          return (
+            <div key={i} className={`font-black text-white ${heading[1].length >= 3 ? 'text-[16px] mt-3' : 'text-lg mt-2'}`}>
+              {inlineParts(heading[2], `h${i}`)}
+            </div>
+          );
+        }
+        if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) return <div key={i} className="border-t border-slate-700 my-2" />;
+        const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
+        if (bullet) {
+          return (
+            <div key={i} className="flex gap-2 items-start">
+              <span className="text-blue-400 leading-7">•</span>
+              <span className="flex-1">{inlineParts(bullet[1], `b${i}`)}</span>
+            </div>
+          );
+        }
+        return <div key={i}>{inlineParts(line, `p${i}`)}</div>;
+      })}
+    </div>
+  );
+}
 const SCORE_RE = /ציון\s+סופי:\s*(\d+)/i;
 
 export default function MdaSimulator() {
@@ -38,6 +80,14 @@ export default function MdaSimulator() {
   const [handedOver, setHandedOver] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const chatAreaRef = useRef<HTMLElement>(null);
+  // גוללים לתחתית רק אם הקורא כבר שם — אחרת לא מושכים לו את המסך באמצע קריאה
+  const stickToBottom = useRef(true);
+  const onChatScroll = useCallback(() => {
+    const el = chatAreaRef.current;
+    if (!el) return;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+  }, []);
   // מונע שליחה כפולה של אותה הודעה (לחיצה כפולה / Enter כפול)
   const sendingRef = useRef(false);
   const clockRef = useRef(0);
@@ -46,9 +96,6 @@ export default function MdaSimulator() {
 
   // השיחה פעילה אם יש תרחיש נעול, או שכבר התחלנו (גם אם הכותרת X-Scenario לא הגיעה)
   const isActive = lockedScenario !== null || loading || messages.length > 1;
-
-  // חצי מסך ב-3 סבבים ראשונים (6 הודעות כולל בוט)
-  const isInitialPhase = messages.length > 0 && messages.length <= 6;
 
   useEffect(() => {
     try {
@@ -81,14 +128,19 @@ export default function MdaSimulator() {
   }, [seconds, clock, units, announced, loading]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollIntoView({ behavior: 'auto' });
-    }
+    if (!stickToBottom.current) return;
+    const el = chatAreaRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    scrollRef.current?.scrollIntoView({ behavior: 'auto' });
   }, [messages]);
 
   useEffect(() => {
-    if (isActive && !paused && !loading) inputRef.current?.focus();
-  }, [isActive, paused, loading, messages.length]);
+    if (!isActive || paused || loading) return;
+    // פוקוס רק בכניסה לתרחיש — לא בכל הודעה, כדי שהמקלדת במובייל לא תקפוץ
+    const id = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 50);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive]);
 
   const fmt = (s: number) =>
     `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -106,6 +158,7 @@ export default function MdaSimulator() {
     if (!reader) return;
     setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
     let full = '';
+    let lastPush = 0;
     const dec = new TextDecoder();
     // שומר סף: אם הזרמה נתקעת (אין בייטים) סוגרים אותה. הסף חייב להיות גבוה מזמן
     // התגובה של המודל — 6 שניות קטעו תורים איטיים והחזירו תשובה ריקה.
@@ -121,11 +174,17 @@ export default function MdaSimulator() {
         if (done) break;
         lastByte = Date.now();
         full += dec.decode(value, { stream: true });
-        setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
+        // מעדכנים את המסך במרווחים — לא על כל מקטע, כדי שלא יזדזע במובייל
+        const now = Date.now();
+        if (now - lastPush > 70) {
+          lastPush = now;
+          setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
+        }
       }
     } finally {
       clearInterval(watchdog);
     }
+    setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: full }]);
     if (!full.trim()) {
       // תור בלי תשובה גלויה — מציגים שגיאה גלויה במקום מסך שקט
       setMessages(prev => [...prev.slice(0, -1), { role: 'assistant', content: 'לא התקבלה תשובה מהבוחן (תקלה זמנית). שלח את הפעולה שוב.' }]);
@@ -142,6 +201,7 @@ export default function MdaSimulator() {
   const startScenario = async () => {
     if (loading) return;
     const initMsg: ChatMessage = { role: 'user', content: 'התחל תרחיש' };
+    stickToBottom.current = true;
     setMessages([initMsg]);
     setSeconds(0);
     setTimerRunning(true);
@@ -229,6 +289,7 @@ export default function MdaSimulator() {
       return;
     }
 
+    stickToBottom.current = true;
     setMessages(updated);
     setInput('');
 
@@ -310,9 +371,9 @@ export default function MdaSimulator() {
   };
 
   return (
-    <div className={`${isInitialPhase ? 'h-[50dvh]' : 'h-dynamic'} w-full flex flex-col bg-slate-950 overflow-hidden relative transition-all duration-700`}>
+    <div className="app-shell w-full bg-slate-950 text-slate-100 relative">
       
-      <header className="shrink-0 bg-slate-900 border-b border-slate-800 p-4 z-20">
+      <header className="shell-header bg-slate-900 border-b border-slate-800 p-3 sm:p-4 z-20">
         <div className="flex justify-between items-center w-full max-w-2xl mx-auto">
           <div>
             <h1 className="text-lg font-black text-white">✚ סימולטור מע"ר</h1>
@@ -334,16 +395,16 @@ export default function MdaSimulator() {
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar bg-slate-950">
+      <main ref={chatAreaRef} onScroll={onChatScroll} className="chat-area no-scrollbar p-4 space-y-4 bg-slate-950 min-h-0">
         <div className="max-w-2xl mx-auto w-full flex flex-col space-y-4">
           {messages.map((m, i) => (
             <div key={i} className={`flex ${m.role === 'user' ? 'justify-start' : 'justify-end'}`}>
-              <div className={`max-w-[92%] px-4 py-3 rounded-2xl text-[15px] leading-7 shadow-md whitespace-pre-wrap ${
+              <div className={`max-w-[92%] px-4 py-3 rounded-2xl text-[15px] leading-7 shadow-md ${
                 m.role === 'user'
-                  ? 'bg-blue-600 text-white rounded-tl-none font-medium'
+                  ? 'bg-blue-600 text-white rounded-tl-none font-medium whitespace-pre-wrap'
                   : 'bg-slate-800 border border-slate-700 text-slate-100 rounded-tr-none'
               }`}>
-                {m.content}
+                {m.role === 'user' ? m.content : <RichText text={m.content} />}
               </div>
             </div>
           ))}
@@ -358,7 +419,7 @@ export default function MdaSimulator() {
         </div>
       </main>
 
-      <footer className="shrink-0 p-4 bg-slate-900 border-t border-slate-800 pb-safe z-20">
+      <footer className="shell-footer p-3 sm:p-4 bg-slate-900 border-t border-slate-800 pb-safe z-20">
         <div className="max-w-2xl mx-auto w-full">
           {!isActive ? (
             <button
