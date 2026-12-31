@@ -22,6 +22,8 @@ export interface EngineInput {
   minutes: number;
   /** רשימת הודעות המשתמש. מחרוזות = מרווח 2 דקות בין הודעה להודעה (תאימות לאחור). */
   actions: string[] | ActionEvent[];
+  /** כפיית מצב המסתם לצורכי בדיקה: blocked = המסתם נחסם, ok = מסתם תקין */
+  sealOverride?: 'blocked' | 'ok';
 }
 
 const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
@@ -52,6 +54,13 @@ export function tensionMinute(seed: number): number {
   const frac = x - Math.floor(x);
   // חלון 15-22 דקות: trainee שעושה סקר מסודר (2+ דקות לתור) עדיין מספיק לאטום לפני התפתחות לחץ
   return 15 + Math.round(frac * 7);
+}
+
+/** האם המסתם של האטם ייחסם בתרחיש הזה (בערך 1 מכל 4 תרחישים) */
+export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean {
+  if (override) return override === 'blocked';
+  const x = Math.sin((seed % 104729) * 3.1) * 10000;
+  return x - Math.floor(x) < 0.25;
 }
 
 // ── זיהוי פעולות ───────────────────────────────────────────────────────────
@@ -106,16 +115,15 @@ export function engineApplies(scenario: any): boolean {
 }
 
 // ── סימולציה צעד-צעד ───────────────────────────────────────────────────────
-export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
+export function computeVitals({ seed, minutes, actions, sealOverride }: EngineInput): Vitals {
   const f = progressionFactor(seed);
   const t = Math.max(0, Math.round(minutes));
   const tTension = tensionMinute(seed);
   const p = parseActions(actions);
 
-  // האם האטם הונח לפני שהתפתח לחץ — ואז הלחץ לא מתפתח; אחרת הוא ממשיך עד פינוי
-  const sealedEarly = p.sealOn !== undefined && p.sealOn < tTension;
+  // מסתם שנחסם: האטם עצמו יוצר לחץ כלוא — זה המקרה האקראי (כ-25%)
+  const blocked = valveBlocks(seed, sealOverride);
   const raised = p.sealOff !== undefined && p.sealOn !== undefined && p.sealOff >= p.sealOn;
-  const sealed = p.sealOn !== undefined && !raised && (p.sealOff === undefined || p.sealOff > t);
   const evacuated = p.evac !== undefined && p.evac <= t;
 
   let spo2 = BASE.spo2;
@@ -126,9 +134,15 @@ export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m >= p.evac;
-    // הרמת אטם שהונח מוקדם מחזירה את הפצע לפתוח — ההידרדרות חוזרת
-    const sealHeldEarly = sealedEarly && !(raised && m > (p.sealOff ?? Infinity));
-    const tensionActive = !sealHeldEarly && m >= tTension;
+    const sealOnNow = p.sealOn !== undefined && m > p.sealOn;
+    const raisedNow = raised && m > (p.sealOff ?? Infinity);
+    // מסתם חסום: הלחץ מתפתח שלוש דקות אחרי הנחת האטם, גם אם הונח מוקדם
+    const tensionStart = blocked && p.sealOn !== undefined ? Math.min(tTension, p.sealOn + 3) : tTension;
+    // אטם תקין שהונח לפני הלחץ — עוצר אותו; הרמה מחזירה את הפצע לפתוח
+    const sealHeldEarly = !blocked && sealOnNow && !raisedNow && p.sealOn !== undefined && p.sealOn < tensionStart;
+    const tensionActive = !sealHeldEarly && m >= tensionStart;
+    // אוויר כלוא exists רק אם המסתם נחסם, או אם האטם הונח אחרי שהלחץ כבר התפתח
+    const trappedAir = blocked || (p.sealOn !== undefined && p.sealOn >= tensionStart);
     const rate = tensionActive ? RATE_TENSION : RATE_OPEN;
 
     // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול)
@@ -154,12 +168,12 @@ export function computeVitals({ seed, minutes, actions }: EngineInput): Vitals {
       if (rr > BASE.rr + 2) rr -= RATE_OPEN.rr * f;
     }
 
-    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים
-    if (raised && !sealedEarly && m > (p.sealOff ?? Infinity) && m - (p.sealOff ?? 0) <= 6) {
-      spo2 += 1.5;
-      sys += 1.5;
-      hr -= 1.2;
-      rr -= 0.8;
+    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים בבירור
+    if (raisedNow && tensionActive && trappedAir && m - (p.sealOff ?? 0) <= 8) {
+      spo2 += 2;
+      sys += 2;
+      hr -= 1.5;
+      rr -= 1;
     }
 
     // נוזלים: רק כשיש ירידה בלחץ
@@ -202,7 +216,7 @@ export function describeVitals(v: Vitals): string {
 }
 
 /** יומן אירועים שהקוד מייצר — הבסיס להסבר סיבתיות בסיכום */
-export function describeTimeline(seed: number, minutes: number, actions: string[] | ActionEvent[]): string {
+export function describeTimeline(seed: number, minutes: number, actions: string[] | ActionEvent[], sealOverride?: 'blocked' | 'ok'): string {
   const p = parseActions(actions);
   const parts: string[] = [];
   const mark = (label: string, m?: number) => {
@@ -214,7 +228,13 @@ export function describeTimeline(seed: number, minutes: number, actions: string[
   mark('נוזלים', p.fluids);
   mark('פינוי', p.evac);
   const tTension = tensionMinute(seed);
-  const sealedEarly = p.sealOn !== undefined && p.sealOn < tTension;
+  const blocked = valveBlocks(seed, sealOverride);
+  const sealEarly = p.sealOn !== undefined && p.sealOn < tTension;
   const events = parts.length ? `אירועים: ${parts.join(', ')}. ` : '';
-  return `${events}חזה אוויר בלחץ ${sealedEarly ? 'נמנע (אטם לפני דקה ' + tTension + ')' : 'התפתח בדקה ' + tTension}. סוף המעקב: ${describeVitals(computeVitals({ seed, minutes, actions }))}`;
+  const story = blocked && p.sealOn !== undefined
+    ? `המסתם של האטם נחסם, וחזה אוויר בלחץ התפתח למרות האטם (מדקה ${Math.min(tTension, p.sealOn + 3)})${p.sealOff !== undefined ? `; הרמת האטם בדקה ${p.sealOff} שיחררה את האוויר ושיפרה את המדדים` : '; האטם לא הורם'}`
+    : sealEarly
+    ? `אטם תקין הונח בדקה ${p.sealOn} ומנע התפתחות חזה אוויר בלחץ (שאחרת היה מתפתח בדקה ${tTension})`
+    : `חזה אוויר בלחץ התפתח בדקה ${tTension}`;
+  return `${events}${story}. סוף המעקב: ${describeVitals(computeVitals({ seed, minutes, actions, sealOverride }))}`;
 }
