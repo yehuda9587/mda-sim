@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useRef, useCallback } from 'react';
 import PwaInstall from './PwaInstall';
+import { deriveUnits } from '@/lib/dispatch';
 
 interface ChatMessage {
   role: 'user' | 'assistant' | 'model';
@@ -149,7 +150,8 @@ export default function MdaSimulator() {
     setDiagnosis(null);
     setClock(0);
     clockRef.current = 0;
-    minutesRef.current = [];
+    // הודעת הפתיחה ("התחל תרחיש") היא דקה 0 — בלי זה כל דקות הפעולות זזות באיבר אחד
+    minutesRef.current = [0];
     setUnits([]);
     const newSeed = Math.floor(Math.random() * 1000000);
     setSeed(newSeed);
@@ -241,20 +243,17 @@ export default function MdaSimulator() {
     minutesRef.current = [...minutesRef.current, nextClock];
     const nextMinutes = minutesRef.current;
     setUserMinutes(nextMinutes);
-    const asksToDispatch = /(מבקש|מזעיק|מזמין|קורא|צריך|תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed) && !/(לא|אין|בלי)\s+(\S+\s+){0,2}(מבקש|מזעיק|צריך)/.test(trimmed);
+    // כל הודעת משתמש עם דקת התרחיש שלה — אותו מקור שהשרת מקבל
+    const turnsNow = updated
+      .filter(m => m.role === 'user')
+      .map((m, i) => ({ text: m.content, minute: minutesRef.current[i] ?? nextClock }));
+    // מעקב היחידות נגזר מהפעולות עם השעון — אותה פונקציה שהשרת משתמש בה
     let nextUnits = units;
-    if (asksToDispatch) {
-      const etaFor = (kind: string) => nextClock + (kind === 'אט"ן' ? 8 : kind === 'משטרה' ? 5 : 7);
-      const found: string[] = [];
-      if (/אט"ן|אטן|als/i.test(trimmed)) found.push('אט"ן');
-      if (/אמבולנס|ניידת|פינוי/.test(trimmed)) found.push('ניידת');
-      if (/משטרה/.test(trimmed)) found.push('משטרה');
-      if (/כיבוי|כבאות/.test(trimmed)) found.push('כיבוי');
-      const add = found.filter(k => !units.some(u => u.kind === k)).map(k => ({ kind: k, eta: etaFor(k) }));
-      if (add.length) {
-        nextUnits = [...units, ...add];
-        setUnits(nextUnits);
-      }
+    const derived = deriveUnits(turnsNow, nextClock);
+    const add = derived.filter(u => !units.some(x => x.kind === u.kind));
+    if (add.length) {
+      nextUnits = [...units, ...add];
+      setUnits(nextUnits);
     }
 
     // שער 2: תור האבחנה (או אבחנה שכבר נמסרה + "סיימתי") — עוברים ישר לסיכום
@@ -286,11 +285,9 @@ export default function MdaSimulator() {
           seal: typeof window !== 'undefined'
             ? (new URLSearchParams(window.location.search).get('seal') as 'blocked' | 'ok' | null) ?? undefined
             : undefined,
-          turns: updated
-            .filter(m => m.role === 'user')
-            .map((m, i) => ({ text: m.content, minute: minutesRef.current[i] ?? nextClock })),
+          turns: turnsNow,
           ...(isDiagnosisTurn
-            ? { phase: 'summary', diagnosis: effectiveDiagnosis, userActions, seed, clock: nextClock, turns: updated.filter(m => m.role === 'user').map((m, i) => ({ text: m.content, minute: minutesRef.current[i] ?? nextClock })) }
+            ? { phase: 'summary', diagnosis: effectiveDiagnosis, userActions, seed, clock: nextClock, turns: turnsNow }
             : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
