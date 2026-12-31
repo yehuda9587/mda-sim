@@ -44,7 +44,7 @@ const RATE_OPEN = { rr: 0.7, hr: 1.5, sys: 0.3, spo2: 0.5 };
 const RATE_TENSION = { rr: 0.8, hr: 1.4, sys: 0.7, spo2: 0.7 };
 
 // מודל לחץ לא-לינארי (אושר ע"י יהודה, 31.12.2026): בזמן חזה אוויר בלחץ הקצב
-// מוכפל בכל 8 דקות נוספות מתחילת הלחץ, עד פי 3. מטופל שמאטמא מאוחר מדרדר מהר.
+// מוכפל ב-1 + דקות מתחילת הלחץ / 10, עד פי 2.5. מטופל שמאטמא מאוחר מדרדר מהר.
 const TENSION_ACCEL_MINUTES = 10;
 const TENSION_MAX_MULTIPLIER = 2.5;
 export function tensionMultiplier(minutesSinceTension: number): number {
@@ -121,10 +121,12 @@ function toEvents(actions: string[] | ActionEvent[], clock = 0): ActionEvent[] {
       minute: texts.length === 1 ? 0 : Math.round((span * i) / (texts.length - 1)),
     }));
   }
-  return (actions as ActionEvent[]).map((a) => ({
-    text: String(a?.text ?? ''),
-    minute: Number.isFinite(a?.minute) ? Number(a.minute) : 0,
-  }));
+  return (actions as ActionEvent[])
+    .map((a) => ({
+      text: String(a?.text ?? ''),
+      minute: Number.isFinite(a?.minute) ? Number(a.minute) : 0,
+    }))
+    .sort((x, y) => x.minute - y.minute);
 }
 
 export function parseActions(actions: string[] | ActionEvent[], clock = 0): Parsed {
@@ -159,7 +161,7 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
 
   // מסתם שנחסם: האטם עצמו יוצר לחץ כלוא — זה המקרה האקראי (כ-25%)
   const blocked = valveBlocks(seed, sealOverride);
-  const raised = p.sealOff !== undefined && p.sealOn !== undefined && p.sealOff >= p.sealOn;
+  const raised = p.sealOff !== undefined && p.sealOn !== undefined && p.sealOff > p.sealOn;
   const evacuated = p.evac !== undefined && p.evac <= t;
 
   let spo2 = BASE.spo2;
@@ -173,6 +175,7 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   // תמונת מצב ברגע הטיפול: היציבות נמדדת ממנה, ולכן הטיפול משפר במעט ולא מחזיר לבריאות
   let atSeal: { spo2: number; sys: number; hr: number; rr: number } | undefined;
   let atRelief: { spo2: number; sys: number; hr: number; rr: number } | undefined;
+  let atEvac: { spo2: number; sys: number; hr: number; rr: number } | undefined;
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m >= p.evac;
@@ -204,12 +207,15 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     // תמונות המצב נלכדות אחרי הירידה של הדקה שבה בוצע הטיפול
     if (p.sealOn !== undefined && m === p.sealOn + 1 && !atSeal) atSeal = { spo2, sys, hr, rr };
     if (relieved && !atRelief) atRelief = { spo2, sys, hr, rr };
+    if (evacNow && !atEvac) atEvac = { spo2, sys, hr, rr };
     if (p.oxygen !== undefined && m === p.oxygen + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
 
     // חמצן: עלייה הדרגתית לעבר תקרה שנגזרת מהתקן, ממצב הפציעה ומהסטורציה ההתחלתית
     if (p.oxygen !== undefined && m > p.oxygen) {
       const injury = tensionActive ? OXY_INJURY.tension : sealOnNow && !raisedNow ? OXY_INJURY.sealed : OXY_INJURY.open;
-      const ceiling = Math.min(97, (satAtOxygenStart ?? BASE.spo2) + OXY_MAX_GAIN * oxyDevice * injury);
+      // ככל שהסטורציה ההתחלתית נמוכה יותר יש יותר מרווח לעלייה (עד פי 1.5), ובסטורציה גבוהה פחות
+      const headroom = Math.max(0.6, Math.min(1.5, (97 - (satAtOxygenStart ?? BASE.spo2)) / 8));
+      const ceiling = Math.min(97, (satAtOxygenStart ?? BASE.spo2) + OXY_MAX_GAIN * oxyDevice * injury * headroom);
       if (spo2 < ceiling) spo2 += Math.min(OXY_RATE, ceiling - spo2);
     }
 
@@ -237,12 +243,15 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
       sys += 0.8;
     }
 
-    // פינוי: עצירת ההידרדרות והתאוששות חלקית — הפתרון ברמת BLS
-    if (evacNow) {
-      if (spo2 < BASE.spo2 + 3) spo2 += 0.6;
-      if (sys < BASE.sys - 1) sys += 0.8;
-      if (hr > BASE.hr + 4) hr -= 0.8;
-      if (rr > BASE.rr + 2) rr -= 0.5;
+    // פינוי: עוצר את ההידרדרות, ומשפר במעט רק אם הפצע טופל. גם אז אין חזרה לבריאות.
+    if (evacNow && atEvac) {
+      const addressed = sealHeldEarly || relieved;
+      const capSpo2 = addressed ? Math.min(BASE.spo2, atEvac.spo2 + 2) : atEvac.spo2;
+      const capSys = addressed ? Math.min(BASE.sys, atEvac.sys + 2) : atEvac.sys;
+      if (spo2 < capSpo2) spo2 += Math.min(0.6, capSpo2 - spo2);
+      if (sys < capSys) sys += Math.min(0.8, capSys - sys);
+      if (hr > atEvac.hr - 3) hr -= 0.8;
+      if (rr > atEvac.rr - 2) rr -= 0.5;
     }
   }
 
@@ -269,7 +278,11 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
 }
 
 export function describeVitals(v: Vitals): string {
-  return `דקה ${v.minute}: נשימות ${v.rr} בדקה, דופק ${v.hr}, לחץ דם ${v.sys}/${v.dia}, סטורציה ${v.spo2}%, הכרה ${v.consciousness}`;
+  // בטווח טרום-דום לא מציגים מספר רגיל — מכשיר לא מודד אמין שם, וזה גם מה שהמתרגל צריך להבין
+  const spo2 = v.spo2 < 70 ? '<70% (אין קריאה אמינה)' : `${v.spo2}%`;
+  const bp = v.sys < 60 ? `לא נמדד (הלם עמוק, טרום-דום)` : `${v.sys}/${v.dia}`;
+  const hr = v.hr >= 160 ? 'מהיר מאוד, לא נספר' : String(v.hr);
+  return `דקה ${v.minute}: נשימות ${v.rr} בדקה, דופק ${hr}, לחץ דם ${bp}, סטורציה ${spo2}, הכרה ${v.consciousness}`;
 }
 
 const OXY_LABEL: Record<OxygenLevel, string> = {
