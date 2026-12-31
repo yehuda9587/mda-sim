@@ -128,6 +128,15 @@ export async function POST(req: NextRequest) {
     const EXPOSURE_EVIDENCE = /(הפשט|מפשיט|מפשיטה|מפשיטים|להפשיט|חשפתי|חושף|חזה חשוף|מאתר|איתרתי|מצאתי|מוצא|רואה פצע|בודק את בית החזה|בודק את החזה|בודק חזה|בודק את כל הגוף|בודק גם את הגב|בדיקה מלאה|כל הגוף|גם הגב)/;
     const OPENING_WOUND = /(פצע (מדמם|חודר|יונק|פתוח)|דימום בבית החזה|פצע בבית החזה|פצע ירי|פצע דקירה)/;
     const lastUserMsg = messages[messages.length - 1]?.content ?? '';
+    // מדידה חוזרת: אותו מדד נשאל יותר מפעם אחת — אז מחזירים ערך ולא "אין קריאה אמינה"
+    const MEASURES: RegExp[] = [
+      /(סטורציה|סטורצייה|spO2|חמצון|%\s*O2)/i,
+      /(לחץ דם|ל["״']ד|סיסטולי|דיאסטולי)/,
+      /(דופק|רדיאלי|פריפרי)/,
+      /(נשימות|קצב נשימ|קצב הנשימ)/,
+    ];
+    const askedMeasure = MEASURES.find((re) => re.test(lastUserMsg));
+    const repeatMeasure = !!askedMeasure && userTexts.filter((t) => askedMeasure.test(t)).length > 1;
     const priorUserText = userTexts.slice(0, -1).join(' ');
     const openingMsg = messages[0]?.role === 'assistant' ? messages[0].content : '';
     // השער חל על הנחת אשרמן בפועל בלבד — "אשרמן?" או "לא מניח אשרמן" אינם הנחה
@@ -193,7 +202,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
    const vitalsBlock = engineApplies(scenario)
       ? (() => {
           const v = computeVitals({ seed, minutes: clock, actions, sealOverride, clock });
-          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש, בדיוק במספרים שכאן. מדד שנשאל ולא נמדד בתור הזה — חזור על הערך האחרון עם הדקה שלו.\n\n`;
+          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v, { repeat: repeatMeasure })}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש, בדיוק במספרים שכאן. מדד שנשאל ולא נמדד בתור הזה — חזור על הערך האחרון עם הדקה שלו.\n\n`;
         })()
       : '';
    const woundNote = woundGate ? 'המתרגל מניח אשרמן אבל לא איתר פצע בבית החזה (לא הפשיט ולא בדק את החזה). אמור רק: "לא זוהה פצע בבית החזה." אל תדריך אותו מה לעשות, אל תזכה בפעולה ואל תתאר הנחה של אטם.\n\n' : '';
