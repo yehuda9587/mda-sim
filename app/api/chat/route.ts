@@ -38,6 +38,15 @@ const LEAK_RES: RegExp[] = [
   /```json[\s\S]*?```/g,
 ];
 
+// ערבוב אותיות ערביות בתוך מילים עבריות (למשל "הצוوארי") — מחזירים לאות עברית
+const ARABIC_IN_HEBREW: [RegExp, string][] = [
+  [/و/g, 'ו'],
+  [/ي/g, 'י'],
+  [/ا/g, 'א'],
+  [/ب/g, 'ב'],
+  [/ت/g, 'ת'],
+];
+
 const TYPO_FIX: [RegExp, string][] = [
   [/חובברה/g, 'חוברה'],
   [/חובבר/g, 'חובר'],
@@ -46,7 +55,8 @@ const TYPO_FIX: [RegExp, string][] = [
 
 function sanitize(text: string): string {
   const cleaned = LEAK_RES.reduce((t, re) => t.replace(re, ''), text).trim();
-  return TYPO_FIX.reduce((t, [re, to]) => t.replace(re, to), cleaned);
+  const hebrewFixed = ARABIC_IN_HEBREW.reduce((t, [re, to]) => t.replace(re, to), cleaned);
+  return TYPO_FIX.reduce((t, [re, to]) => t.replace(re, to), hebrewFixed);
 }
 
 // שער קוד: אסור שהבוחן יפיק סיכום או ישאל "האם סיימת" באמצע התרחיש
