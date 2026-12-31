@@ -172,9 +172,11 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
 
     // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים בבירור
     if (relieved) {
-      spo2 += 2;
-      sys += 2;
-      hr -= 1.5;
+      // שחרור האוויר הכלוא נותן קפיצה מיידית בשתי הדקות הראשונות, ואז המשך שיפור מתון
+      const boost = m - (p.sealOff ?? 0) <= 2 ? 4 : 2;
+      spo2 += boost;
+      sys += boost;
+      hr -= 2;
       rr -= 1;
     }
 
