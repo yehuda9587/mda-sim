@@ -103,13 +103,22 @@ export async function POST(req: NextRequest) {
     const sealOverride: 'blocked' | 'ok' | undefined = body.seal === 'blocked' || body.seal === 'ok' ? body.seal : undefined;
     const seed = typeof body.seed === 'number' ? body.seed : seedFromString(String((body.scenario as any)?.name ?? 'default'));
     const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
+    // שער איתור פצע: הנחת אשרמן בלי שהמתרגל הפשיט/בדק את החזה ובלי פצע גלוי בפתיחה.
+    const SEAL_APPLY = /(אשרמן|אטם|אוטם|חבישה אוטמת)/;
+    const EXPOSURE_EVIDENCE = /(הפשט|הפשטתי|הפשטה|חזה חשוף|מאתר|איתרתי|מצאתי|מוצא|רואה פצע|חושף|בודק את בית החזה|בודק את החזה|בודק חזה)/;
+    const OPENING_WOUND = /(פצע (מדמם|חודר|יונק|פתוח)|דימום בבית החזה|פצע בבית החזה|פצע ירי|פצע דקירה)/;
+    const lastUserMsg = messages[messages.length - 1]?.content ?? '';
+    const priorUserText = userTexts.slice(0, -1).join(' ');
+    const openingMsg = messages[0]?.role === 'assistant' ? messages[0].content : '';
+    const woundGate = messages.length > 1 && SEAL_APPLY.test(lastUserMsg) && !EXPOSURE_EVIDENCE.test(priorUserText) && !EXPOSURE_EVIDENCE.test(lastUserMsg) && !OPENING_WOUND.test(openingMsg);
     // זמני הפעולות מהלקוח (טקסט + דקת תרחיש). אם אין — נפילה לאחור למרווח 2 דקות.
     const turns: { text: string; minute: number }[] | undefined = Array.isArray(body.turns)
       ? (body.turns as any[])
           .filter((t) => t && typeof t.text === 'string')
           .map((t, i) => ({ text: String(t.text), minute: typeof t.minute === 'number' ? t.minute : i * 2 }))
       : undefined;
-    const actions: string[] | { text: string; minute: number }[] = turns && turns.length ? turns : userTexts;
+    const actionsRaw: string[] | { text: string; minute: number }[] = turns && turns.length ? turns : userTexts;
+    const actions: string[] | { text: string; minute: number }[] = woundGate ? (actionsRaw as any[]).filter((a) => !SEAL_APPLY.test(typeof a === 'string' ? a : String(a?.text ?? ''))) : actionsRaw;
     const units = deriveUnits(actions);
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
@@ -143,6 +152,9 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
           return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש.\n\n`;
         })()
       : '';
+   const woundNote = woundGate ? 'המתרגל מניח אשרמן אבל לא איתר פצע בבית החזה (לא הפשיט ולא בדק את החזה). אמור רק: "לא זוהה פצע בבית החזה." אל תדריך אותו מה לעשות, אל תזכה בפעולה ואל תתאר הנחה של אטם.
+
+' : '';
    const stagesNote = checkedStages.length
       ? `סטטוס בדיקות לפי הודעות המשתמש: ${checkedStages.join(', ')}. שלב שלא מופיע שם – טרם נבדק, ואסור לדווח עליו ממצא.\n\n`
       : '';
@@ -152,7 +164,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       ? 'תאר רק מה שרואים מרחוק: גיל, מין, תנוחה ומיקום. אל תציין הכרה או נשימה. סיים ב"כיצד תפעל?".'
       : (nudge === 'no-repeat-finish'
           ? 'המשתמש אמר שלא סיים. אסור לחזור על "האם סיימת את הטיפול?". ענה למה ששאל או תן את המשך המצב.\n\n'
-          : '') + unitsNote + vitalsBlock + stagesNote + messages[messages.length - 1].content;
+          : '') + unitsNote + vitalsBlock + stagesNote + woundNote + messages[messages.length - 1].content;
 
     if (process.env.DEBUG_PROMPT) console.log('PROMPT>>>', JSON.stringify({ phase, clock, prompt: geminiPrompt.slice(0, 1200) }));
 
