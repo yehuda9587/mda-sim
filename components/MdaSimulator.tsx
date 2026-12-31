@@ -91,6 +91,8 @@ export default function MdaSimulator() {
   // מונע שליחה כפולה של אותה הודעה (לחיצה כפולה / Enter כפול)
   const sendingRef = useRef(false);
   const clockRef = useRef(0);
+  // השניות שבהן התור הקודם נשלח — כדי לדעת אם המתרגל עצר לחשוב
+  const lastTurnSecondsRef = useRef(0);
   const minutesRef = useRef<number[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -113,8 +115,7 @@ export default function MdaSimulator() {
   // הגעת יחידה מוכרזת מיוזמת המערכת ברגע שעוברת דקת ההגעה — בלי לחכות לשאלה
   useEffect(() => {
     if (loading || !units.length) return;
-    const realMinute = Math.floor(seconds / 60);
-    const now = Math.max(clock, realMinute);
+    const now = clock;
     const due = units.filter(u => u.eta <= now && !announced.includes(u.kind));
     if (!due.length) return;
     setAnnounced(prev => [...prev, ...due.map(u => u.kind)]);
@@ -211,6 +212,7 @@ export default function MdaSimulator() {
     setDiagnosis(null);
     setClock(0);
     clockRef.current = 0;
+    lastTurnSecondsRef.current = 0;
     // הודעת הפתיחה ("התחל תרחיש") היא דקה 0 — בלי זה כל דקות הפעולות זזות באיבר אחד
     minutesRef.current = [0];
     setUnits([]);
@@ -296,9 +298,12 @@ export default function MdaSimulator() {
     // שעון התרחיש מתקדם בשתי דקות לכל פעולה, וכל הזעקה נרשמת עם זמן הגעה קבוע
     // השעון מתקדם לפי הזמן האמיתי שעל המסך, ובכל מקרה לא יותר מ-2 דקות לתור
     // כל תור מקדם לפחות 2 דקות תרחיש; זמן אמת מוסיף עד 3 דקות נוספות לתור
-    const realMinutes = Math.floor(seconds / 60);
+    // קצב התרחיש: דקה אחת לכל פעולה, ועוד דקה אם התור הקודם לקח 75 שניות ומעלה.
+    // הזמן לא נספר לפי שעון הקיר — אחרת היחידה מגיעה לפני שהמתרגל הספיק לטפל.
+    const realSinceLast = seconds - lastTurnSecondsRef.current;
+    lastTurnSecondsRef.current = seconds;
     const baseClock = Math.max(clockRef.current, clock);
-    const nextClock = Math.min(Math.max(baseClock + 2, realMinutes), baseClock + 5);
+    const nextClock = baseClock + 1 + (realSinceLast >= 75 ? 1 : 0);
     clockRef.current = nextClock;
     setClock(nextClock);
     // דקת התרחיש של כל הודעת משתמש — המנוע צריך זמן לכל פעולה, לא מרווח קבוע
@@ -385,6 +390,11 @@ export default function MdaSimulator() {
               <button onClick={() => setPaused(!paused)} className="p-2 bg-slate-800 rounded-lg border border-slate-700 text-white">
                 {paused ? '▶' : '⏸'}
               </button>
+            )}
+            {isActive && (
+              <div className="font-bold px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-slate-300 text-xs" title="דקת התרחיש">
+                דקה {clock}
+              </div>
             )}
             <div className={`font-mono font-bold px-3 py-1.5 rounded-lg border text-sm ${
               paused ? 'bg-amber-900/20 border-amber-700 text-amber-500' : 'bg-slate-800 border-slate-700 text-blue-400'
