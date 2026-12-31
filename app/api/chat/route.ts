@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
+import { computeVitals, describeVitals, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
@@ -68,12 +69,14 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[] };
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[]; seed?: number };
     const { messages, phase, diagnosis, userActions } = body;
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
     const clock = typeof body.clock === 'number' ? body.clock : 0;
     const units = Array.isArray(body.units) ? (body.units as { kind: string; eta: number }[]) : [];
+    const seed = typeof body.seed === 'number' ? body.seed : seedFromString(String((body.scenario as any)?.name ?? 'default'));
+    const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -84,6 +87,8 @@ export async function POST(req: NextRequest) {
    const summaryPrompt = `המשתמש סיים את התרחיש.
 האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
 הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
+${engineApplies(scenario) ? `ציר הזמן של המדדים (נתון מחייב): ${[0, Math.max(2, Math.round(clock / 2)), clock].filter((m, i, a) => a.indexOf(m) === i).map((m) => describeVitals(computeVitals({ seed, minutes: m, actions: userTexts }))).join(' → ')}.
+בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר.` : ''}
 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
 ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) => `${i + 1}. ${a}`).join('\n')}
@@ -93,6 +98,12 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
    const unitsNote = units.length
       ? `יחידות שהוזעקו (נתון מחייב): ${units.map(u => `${u.kind} — הוזעקה בדקה ${u.eta - (u.kind === 'אט"ן' ? 8 : u.kind === 'משטרה' ? 5 : 7)}, תגיע בדקה ${u.eta}, כלומר בעוד ${Math.max(0, u.eta - clock)} דקות`).join('; ')}. שעון התרחיש: דקה ${clock}.\n\n`
       : `שעון התרחיש: דקה ${clock}. לא הוזעקה שום יחידה. אסור להכריז על ניידת, אט"ן, משטרה או כיבוי בדרך.\n\n`;
+   const vitalsBlock = engineApplies(scenario)
+      ? (() => {
+          const v = computeVitals({ seed, minutes: clock, actions: userTexts });
+          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש.\n\n`;
+        })()
+      : '';
    const stagesNote = checkedStages.length
       ? `סטטוס בדיקות לפי הודעות המשתמש: ${checkedStages.join(', ')}. שלב שלא מופיע שם – טרם נבדק, ואסור לדווח עליו ממצא.\n\n`
       : '';
@@ -102,7 +113,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       ? 'תאר רק מה שרואים מרחוק: גיל, מין, תנוחה ומיקום. אל תציין הכרה או נשימה. סיים ב"כיצד תפעל?".'
       : (nudge === 'no-repeat-finish'
           ? 'המשתמש אמר שלא סיים. אסור לחזור על "האם סיימת את הטיפול?". ענה למה ששאל או תן את המשך המצב.\n\n'
-          : '') + unitsNote + stagesNote + messages[messages.length - 1].content;
+          : '') + unitsNote + vitalsBlock + stagesNote + messages[messages.length - 1].content;
 
     let streamResult: any = null;
     const candidates = phase === 'summary' ? SUMMARY_MODELS : [CONV_MODEL];
