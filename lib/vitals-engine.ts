@@ -1,7 +1,21 @@
 // מנוע מדדים דטרמיניסטי לפיילוט: פצע חודר בחזה.
 // עיקרון: הפציעה מכתיבה את ההידרדרות; פעולה נכונה משנה את הקצב, לא את הכיוון.
-// v3 (אחרי ביקורת Claude/GPT): חישוב צעד-צעד עם זמן לכל פעולה, זיהוי פעולות מובנה עם שלילה,
-// מודל אשרמן עם מצב פתוח/חסום, התפתחות חזה אוויר בלחץ, ואין תקרת סטורציה מלאכותית.
+// v4: לכל פעולה יש דקת תרחיש אמיתית (לא אינדקס הודעה), זיהוי פעולות לפי פועל/שלילה/שאלה,
+// וחמצן לפי קצב זרימה והתקן — 2 ליטר בנזלת אינו 15 ליטר במסכה.
+import {
+  ActionEvent,
+  EVAC,
+  firstActionMinute,
+  FLUIDS,
+  LEG_RAISE,
+  OxygenLevel,
+  oxygenMinute,
+  SEAL_OFF,
+  SEAL_ON,
+} from './action-parser';
+
+export type { ActionEvent };
+
 export interface Vitals {
   minute: number;
   rr: number;
@@ -12,18 +26,15 @@ export interface Vitals {
   consciousness: string;
 }
 
-export interface ActionEvent {
-  minute: number;
-  text: string;
-}
-
 export interface EngineInput {
   seed: number;
   minutes: number;
-  /** רשימת הודעות המשתמש. מחרוזות = מרווח 2 דקות בין הודעה להודעה (תאימות לאחור). */
+  /** רשימת פעולות עם דקת תרחיש. מחרוזות = תאימות לאחור בלבד (מרווח 2 דקות). */
   actions: string[] | ActionEvent[];
   /** כפיית מצב המסתם לצורכי בדיקה: blocked = המסתם נחסם, ok = מסתם תקין */
   sealOverride?: 'blocked' | 'ok';
+  /** שעון התרחיש — משמש רק כשהפעולות נמסרו כמחרוזות בלי זמנים */
+  clock?: number;
 }
 
 const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
@@ -31,6 +42,10 @@ const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
 // קצב התדרדרות בדקה לפני התפתחות לחץ, ואחריה
 const RATE_OPEN = { rr: 0.7, hr: 1.5, sys: 0.3, spo2: 0.5 };
 const RATE_TENSION = { rr: 1.0, hr: 2.0, sys: 1.5, spo2: 1.0 };
+
+// כמה החמצן עוזר, לפי קצב הזרימה והתקן
+const OXY_CAP: Record<OxygenLevel, number> = { high: 4, mid: 3, low: 2 };
+const OXY_STEP: Record<OxygenLevel, number> = { high: 2, mid: 1, low: 0.5 };
 
 export function seedFromString(s: string): number {
   let h = 2166136261;
@@ -63,52 +78,53 @@ export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean 
   return x - Math.floor(x) < 0.25;
 }
 
-// ── זיהוי פעולות ───────────────────────────────────────────────────────────
-const NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,24}(מניח|הנחתי|שמתי|שם|מאטם|אוטם|מחבר|נותן|מרים|מסיר|מזעיק|אשרמן|שסתום)/;
-const SEAL_ON = /(אשרמן|שסתום|אוטם|אטימה|מכסה את הפצע)/;
-const SEAL_OFF = /((מרים|הרים|הרמתי|מסיר|הסיר|הסרתי|פותח|פותחת|משחרר|משחררת|מנתק|מוריד|הוריד|הורדתי|מורידה)[^.!?\n]{0,18}(אשרמן|שסתום|אטם|אטימה|אוטם))|((אשרמן|שסתום|אטם|אטימה|אוטם)[^.!?\n]{0,20}(הוסר|הורם|שוחרר|נפתח|נותק|הורד|הרים|מסיר|פותח|משחרר|מנתק|מוריד))/;
-const SEAL_OFF_NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,18}(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק|מוריד|הוסר|הורם|שוחרר|נפתח|נותק)/;
-const OXYGEN = /חמצן/;
-const OXYGEN_NEG = /(ללא|בלי|אין)\s+חמצן/;
-const FLUIDS = /(עירוי|נוזלים|קו\s*וריד|פותח\s*וריד|מתחיל\s*נוזלים|מזרים)/;
-const LEG_RAISE = /(מרים|הרים|הרמת|מגביה)[^.!?\n]{0,14}רגל/;
-const EVAC = /(מעלה לאמבולנס|מעלה את המטופל|מתחיל לפנות|מתחיל פינוי|מתחיל בפינוי|מפנה|פינוי לבית|מעלה לאלונקה|בדרך לבית החולים|לקראת חבירה|לחבירה)/;
-
 interface Parsed {
-  oxygen?: number; // דקה ראשונה של חמצן
+  oxygen?: number;
+  oxygenLevel?: OxygenLevel;
   sealOn?: number;
   sealOff?: number;
   fluids?: number;
+  legRaise?: number;
   evac?: number;
 }
 
-function toEvents(actions: string[] | ActionEvent[]): ActionEvent[] {
+/**
+ * המרת קלט האירועים לרשומה עם דקה.
+ * כשמגיעות מחרוזות בלי זמנים — מפזרים על שעון התרחשיון במקום מרווח קבוע של 2 דקות.
+ */
+function toEvents(actions: string[] | ActionEvent[], clock = 0): ActionEvent[] {
   if (!actions.length) return [];
   if (typeof actions[0] === 'string') {
-    return (actions as string[]).map((text, i) => ({ minute: i * 2, text }));
+    const texts = actions as string[];
+    const span = clock > 0 ? clock : Math.max(0, (texts.length - 1) * 2);
+    return texts.map((text, i) => ({
+      text,
+      minute: texts.length === 1 ? 0 : Math.round((span * i) / (texts.length - 1)),
+    }));
   }
-  return actions as ActionEvent[];
+  return (actions as ActionEvent[]).map((a) => ({
+    text: String(a?.text ?? ''),
+    minute: Number.isFinite(a?.minute) ? Number(a.minute) : 0,
+  }));
 }
 
-export function parseActions(actions: string[] | ActionEvent[]): Parsed {
-  const events = toEvents(actions);
+export function parseActions(actions: string[] | ActionEvent[], clock = 0): Parsed {
+  const events = toEvents(actions, clock);
   const p: Parsed = {};
-  for (const e of events) {
-    const txt = e.text || '';
-    const negated = NEG.test(txt);
-    if (p.oxygen === undefined && OXYGEN.test(txt) && !OXYGEN_NEG.test(txt)) p.oxygen = e.minute;
-    if (SEAL_OFF.test(txt) && !SEAL_OFF_NEG.test(txt)) {
-      if (p.sealOff === undefined) p.sealOff = e.minute;
-      continue;
-    }
-    if (p.sealOn === undefined && !negated && SEAL_ON.test(txt)) p.sealOn = e.minute;
-    if (p.fluids === undefined && !negated && FLUIDS.test(txt)) p.fluids = e.minute;
-    if (p.evac === undefined && EVAC.test(txt)) p.evac = e.minute;
+  const oxy = oxygenMinute(events);
+  if (oxy) {
+    p.oxygen = oxy.minute;
+    p.oxygenLevel = oxy.level;
   }
+  p.sealOff = firstActionMinute(events, SEAL_OFF);
+  p.sealOn = firstActionMinute(events, SEAL_ON);
+  p.fluids = firstActionMinute(events, FLUIDS);
+  p.legRaise = firstActionMinute(events, LEG_RAISE);
+  p.evac = firstActionMinute(events, EVAC);
   return p;
 }
 
-/** האם המנוע מנהל את התרחיש. שדה engine בתרחיש גובר על זיהוי לפי שם. */
+/** האם המנוע מנהל את התרחיש. תג engine בתרחיש גובר; שם הוא רק גיבוי לאחור. */
 export function engineApplies(scenario: any): boolean {
   if (scenario && typeof scenario.engine === 'string') return scenario.engine === 'penetrating-chest';
   const name = String(scenario?.name ?? '');
@@ -116,11 +132,11 @@ export function engineApplies(scenario: any): boolean {
 }
 
 // ── סימולציה צעד-צעד ───────────────────────────────────────────────────────
-export function computeVitals({ seed, minutes, actions, sealOverride }: EngineInput): Vitals {
+export function computeVitals({ seed, minutes, actions, sealOverride, clock }: EngineInput): Vitals {
   const f = progressionFactor(seed);
   const t = Math.max(0, Math.round(minutes));
   const tTension = tensionMinute(seed);
-  const p = parseActions(actions);
+  const p = parseActions(actions, clock ?? t);
 
   // מסתם שנחסם: האטם עצמו יוצר לחץ כלוא — זה המקרה האקראי (כ-25%)
   const blocked = valveBlocks(seed, sealOverride);
@@ -132,6 +148,9 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
   let hr = BASE.hr;
   let rr = BASE.rr;
   let oxygenGain = 0;
+  const oxyLevel: OxygenLevel = p.oxygenLevel ?? 'high';
+  const oxyCap = OXY_CAP[oxyLevel];
+  const oxyStep = OXY_STEP[oxyLevel];
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m >= p.evac;
@@ -156,10 +175,11 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
       rr += rate.rr * f;
     }
 
-    // חמצן: עלייה של 3-4 נקודות תוך דקה-שתיים, ואז שמירה (בלי תקרה קשיחה)
-    if (p.oxygen !== undefined && m > p.oxygen && oxygenGain < 4) {
-      spo2 += 2;
-      oxygenGain += 2;
+    // חמצן: העלייה תלויה בקצב הזרימה ובהתקן (מסכה 10-15 ליטר = תמיכה מלאה)
+    if (p.oxygen !== undefined && m > p.oxygen && oxygenGain < oxyCap) {
+      const add = Math.min(oxyStep, oxyCap - oxygenGain);
+      spo2 += add;
+      oxygenGain += add;
     }
 
     // אטם שהונח לפני התפתחות לחץ: ההידרדרות נעצרת והמדדים מתייצבים
@@ -220,14 +240,26 @@ export function describeVitals(v: Vitals): string {
   return `דקה ${v.minute}: נשימות ${v.rr} בדקה, דופק ${v.hr}, לחץ דם ${v.sys}/${v.dia}, סטורציה ${v.spo2}%, הכרה ${v.consciousness}`;
 }
 
+const OXY_LABEL: Record<OxygenLevel, string> = {
+  high: 'מסכה 10-15 ליטר',
+  mid: 'זרימה בינונית',
+  low: 'זרימה נמוכה (נזלת/קנולה)',
+};
+
 /** יומן אירועים שהקוד מייצר — הבסיס להסבר סיבתיות בסיכום */
-export function describeTimeline(seed: number, minutes: number, actions: string[] | ActionEvent[], sealOverride?: 'blocked' | 'ok'): string {
-  const p = parseActions(actions);
+export function describeTimeline(
+  seed: number,
+  minutes: number,
+  actions: string[] | ActionEvent[],
+  sealOverride?: 'blocked' | 'ok',
+  clock?: number
+): string {
+  const p = parseActions(actions, clock ?? minutes);
   const parts: string[] = [];
   const mark = (label: string, m?: number) => {
     if (m !== undefined) parts.push(`${label} בדקה ${m}`);
   };
-  mark('חמצן', p.oxygen);
+  mark(p.oxygen !== undefined ? `חמצן (${OXY_LABEL[p.oxygenLevel ?? 'high']})` : 'חמצן', p.oxygen);
   mark('אשרמן', p.sealOn);
   mark('הרמת אשרמן', p.sealOff);
   mark('נוזלים', p.fluids);
@@ -249,5 +281,6 @@ export function describeTimeline(seed: number, minutes: number, actions: string[
     : sealEarly
     ? `אטם תקין הונח בדקה ${p.sealOn} ומנע התפתחות חזה אוויר בלחץ (שאחרת היה מתפתח בדקה ${tTension})`
     : `חזה אוויר בלחץ התפתח בדקה ${tTension}`;
-  return `${events}${story}. סוף המעקב: ${describeVitals(computeVitals({ seed, minutes, actions, sealOverride }))}`;
+  const vitals = computeVitals({ seed, minutes, actions, sealOverride, clock: clock ?? minutes });
+  return `${events}${story}. סוף המעקב: ${describeVitals(vitals)}`;
 }
