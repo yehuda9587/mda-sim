@@ -162,7 +162,10 @@ export default function MdaSimulator() {
     setInput('');
 
     // שעון התרחיש מתקדם בשתי דקות לכל פעולה, וכל הזעקה נרשמת עם זמן הגעה קבוע
-    const nextClock = clock + 2;
+    // השעון מתקדם לפי הזמן האמיתי שעל המסך, ובכל מקרה לא יותר מ-2 דקות לתור
+    // כל תור מקדם לפחות 2 דקות תרחיש; זמן אמת מוסיף עד 3 דקות נוספות לתור
+    const realMinutes = Math.floor(seconds / 60);
+    const nextClock = Math.min(Math.max(clock + 2, realMinutes), clock + 5);
     setClock(nextClock);
     const asksToDispatch = /(תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed);
     let nextUnits = units;
@@ -206,7 +209,7 @@ export default function MdaSimulator() {
           messages: updated,
           scenario: lockedScenario,
           ...(isDiagnosisTurn
-            ? { phase: 'summary', diagnosis: trimmed, userActions }
+            ? { phase: 'summary', diagnosis: trimmed, userActions, seed, clock: nextClock }
             : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
