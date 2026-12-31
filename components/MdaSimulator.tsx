@@ -29,6 +29,7 @@ export default function MdaSimulator() {
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
   // שעון תרחיש ויחידות שהוזעקו — כדי שזמני הגעה יהיו עקביים ולא יומצאו
   const [clock, setClock] = useState(0);
+  const [userMinutes, setUserMinutes] = useState<number[]>([]);
   const [units, setUnits] = useState<{ kind: string; eta: number }[]>([]);
   const [seed, setSeed] = useState(0);
 
@@ -167,6 +168,9 @@ export default function MdaSimulator() {
     const realMinutes = Math.floor(seconds / 60);
     const nextClock = Math.min(Math.max(clock + 2, realMinutes), clock + 5);
     setClock(nextClock);
+    // דקת התרחיש של כל הודעת משתמש — המנוע צריך זמן לכל פעולה, לא מרווח קבוע
+    const nextMinutes = [...userMinutes, nextClock];
+    setUserMinutes(nextMinutes);
     const asksToDispatch = /(תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed);
     let nextUnits = units;
     if (asksToDispatch) {
@@ -208,6 +212,9 @@ export default function MdaSimulator() {
         body: JSON.stringify({
           messages: updated,
           scenario: lockedScenario,
+          turns: updated
+            .filter(m => m.role === 'user')
+            .map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })),
           ...(isDiagnosisTurn
             ? { phase: 'summary', diagnosis: trimmed, userActions, seed, clock: nextClock }
             : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
