@@ -106,7 +106,7 @@ export default function MdaSimulator() {
     // שומר סף: אם הזרמה נתקעת (אין בייטים), סוגרים אותה ולא משאירים את המסך תקוע
     let lastByte = Date.now();
     const watchdog = setInterval(() => {
-      if (Date.now() - lastByte > 15000) {
+      if (Date.now() - lastByte > 6000) {
         try { reader.cancel(); } catch {}
       }
     }, 3000);
