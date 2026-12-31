@@ -66,7 +66,8 @@ export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean 
 // ── זיהוי פעולות ───────────────────────────────────────────────────────────
 const NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,24}(מניח|הנחתי|שמתי|שם|מאטם|אוטם|מחבר|נותן|מרים|מסיר|מזעיק|אשרמן|שסתום)/;
 const SEAL_ON = /(אשרמן|שסתום|אוטם|אטימה|מכסה את הפצע)/;
-const SEAL_OFF = /(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק|מוריד|הוריד|הורדתי|מורידה)[^.!?\n]{0,18}(אשרמן|שסתום|אטימה)/;
+const SEAL_OFF = /((מרים|הרים|הרמתי|מסיר|הסיר|הסרתי|פותח|פותחת|משחרר|משחררת|מנתק|מוריד|הוריד|הורדתי|מורידה)[^.!?\n]{0,18}(אשרמן|שסתום|אטם|אטימה|אוטם))|((אשרמן|שסתום|אטם|אטימה|אוטם)[^.!?\n]{0,20}(הוסר|הורם|שוחרר|נפתח|נותק|הורד|הרים|מסיר|פותח|משחרר|מנתק|מוריד))/;
+const SEAL_OFF_NEG = /(לא|אין|בלי|טרם)[^.!?\n]{0,18}(מרים|הרים|מסיר|הסיר|פותח|משחרר|מנתק|מוריד|הוסר|הורם|שוחרר|נפתח|נותק)/;
 const OXYGEN = /חמצן/;
 const OXYGEN_NEG = /(ללא|בלי|אין)\s+חמצן/;
 const FLUIDS = /(עירוי|נוזלים|קו\s*וריד|פותח\s*וריד|מתחיל\s*נוזלים|מזרים)/;
@@ -96,7 +97,7 @@ export function parseActions(actions: string[] | ActionEvent[]): Parsed {
     const txt = e.text || '';
     const negated = NEG.test(txt);
     if (p.oxygen === undefined && OXYGEN.test(txt) && !OXYGEN_NEG.test(txt)) p.oxygen = e.minute;
-    if (SEAL_OFF.test(txt)) {
+    if (SEAL_OFF.test(txt) && !SEAL_OFF_NEG.test(txt)) {
       if (p.sealOff === undefined) p.sealOff = e.minute;
       continue;
     }
