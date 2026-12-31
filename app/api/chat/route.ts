@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
 האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
 הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
 ${engineApplies(scenario) ? `ציר הזמן של המדדים (נתון מחייב): ${[0, Math.max(2, Math.round(clock / 2)), clock].filter((m, i, a) => a.indexOf(m) === i).map((m) => describeVitals(computeVitals({ seed, minutes: m, actions: userTexts }))).join(' → ')}.
-בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר.` : ''}
+בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר, ואסור לייחס את ההידרדרות לעיכוב בביצוע פעולה – עיכוב כזה נכתב ב"מה חסר" בלבד.` : ''}
 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
 ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) => `${i + 1}. ${a}`).join('\n')}
