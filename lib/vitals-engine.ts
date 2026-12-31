@@ -114,12 +114,8 @@ interface Parsed {
 function toEvents(actions: string[] | ActionEvent[], clock = 0): ActionEvent[] {
   if (!actions.length) return [];
   if (typeof actions[0] === 'string') {
-    const texts = actions as string[];
-    const span = clock > 0 ? clock : Math.max(0, (texts.length - 1) * 2);
-    return texts.map((text, i) => ({
-      text,
-      minute: texts.length === 1 ? 0 : Math.round((span * i) / (texts.length - 1)),
-    }));
+    // תאימות לאחור בלבד: דקה אחת לפעולה, קבועה — לא מתפזרת מחדש כשהשעון מתקדם
+    return (actions as string[]).map((text, i) => ({ text, minute: i }));
   }
   return (actions as ActionEvent[])
     .map((a) => ({
@@ -178,9 +174,9 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   let atEvac: { spo2: number; sys: number; hr: number; rr: number } | undefined;
 
   for (let m = 1; m <= t; m++) {
-    const evacNow = p.evac !== undefined && m >= p.evac;
+    const evacNow = p.evac !== undefined && m > p.evac;
     const sealOnNow = p.sealOn !== undefined && m > p.sealOn;
-    const raisedNow = raised && m >= (p.sealOff ?? Infinity);
+    const raisedNow = raised && m > (p.sealOff ?? Infinity);
     // מסתם חסום: הלחץ מתפתח שלוש דקות אחרי הנחת האטם, גם אם הונח מוקדם
     const tensionStart = blocked && p.sealOn !== undefined ? Math.min(tTension, p.sealOn + 3) : tTension;
     // אטם תקין שהונח לפני הלחץ — עוצר אותו; הרמה מחזירה את הפצע לפתוח
@@ -189,13 +185,14 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     // אוויר כלוא exists רק אם המסתם נחסם, או אם האטם הונח אחרי שהלחץ כבר התפתח
     const trappedAir = blocked || (p.sealOn !== undefined && p.sealOn >= tensionStart);
     // קצב הלחץ מאיץ עם הזמן; הקצב הפתוח נשאר לינארי
-    const accel = tensionActive ? tensionMultiplier(m - tensionStart) : 1;
-    const rate = tensionActive
+    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת
+    const relieved = raisedNow && trappedAir;
+    const pressureActive = tensionActive && !relieved;
+    const accel = pressureActive ? tensionMultiplier(m - tensionStart) : 1;
+    const rate = pressureActive
       ? { rr: RATE_TENSION.rr * accel, hr: RATE_TENSION.hr * accel, sys: RATE_TENSION.sys * accel, spo2: RATE_TENSION.spo2 * accel }
       : RATE_OPEN;
 
-    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת
-    const relieved = raisedNow && trappedAir;
     // ירידה מהפציעה — נעצרת בפינוי, כשהפצע נאטם לפני שהלחץ התפתח, או כשהלחץ שוחרר
     if (!evacNow && !relieved && !sealHeldEarly) {
       spo2 -= rate.spo2 * f;
@@ -209,10 +206,15 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     if (relieved && !atRelief) atRelief = { spo2, sys, hr, rr };
     if (evacNow && !atEvac) atEvac = { spo2, sys, hr, rr };
     if (p.oxygen !== undefined && m === p.oxygen + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
+    // עוגן התקרה מתעדכן כשהפצע מטופל — אחרת חמצן מאוחר ננעל לתקרה נמו�וכה לתמיד
+    if (satAtOxygenStart !== undefined) {
+      if (atSeal && atSeal.spo2 > satAtOxygenStart) satAtOxygenStart = atSeal.spo2;
+      if (atRelief && atRelief.spo2 > satAtOxygenStart) satAtOxygenStart = atRelief.spo2;
+    }
 
     // חמצן: עלייה הדרגתית לעבר תקרה שנגזרת מהתקן, ממצב הפציעה ומהסטורציה ההתחלתית
     if (p.oxygen !== undefined && m > p.oxygen) {
-      const injury = tensionActive ? OXY_INJURY.tension : sealOnNow && !raisedNow ? OXY_INJURY.sealed : OXY_INJURY.open;
+      const injury = pressureActive ? OXY_INJURY.tension : sealOnNow && !raisedNow ? OXY_INJURY.sealed : OXY_INJURY.open;
       // ככל שהסטורציה ההתחלתית נמוכה יותר יש יותר מרווח לעלייה (עד פי 1.5), ובסטורציה גבוהה פחות
       const headroom = Math.max(0.6, Math.min(1.5, (97 - (satAtOxygenStart ?? BASE.spo2)) / 8));
       const ceiling = Math.min(97, (satAtOxygenStart ?? BASE.spo2) + OXY_MAX_GAIN * oxyDevice * injury * headroom);
@@ -242,6 +244,12 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     if (p.fluids !== undefined && m > p.fluids && sys < 90 && !evacNow) {
       sys += 0.8;
     }
+
+    // חסימה בכל דקה: הערכים הפנימיים לא בורחים הרחק מתחת לתצוגה
+    spo2 = Math.min(97, Math.max(65, spo2));
+    sys = Math.min(110, Math.max(50, sys));
+    hr = Math.min(160, Math.max(60, hr));
+    rr = Math.min(45, Math.max(8, rr));
 
     // פינוי: עוצר את ההידרדרות, ומשפר במעט רק אם הפצע טופל. גם אז אין חזרה לבריאות.
     if (evacNow && atEvac) {
