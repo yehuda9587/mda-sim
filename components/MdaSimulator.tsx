@@ -204,7 +204,7 @@ export default function MdaSimulator() {
     // דקת התרחיש של כל הודעת משתמש — המנוע צריך זמן לכל פעולה, לא מרווח קבוע
     const nextMinutes = [...userMinutes, nextClock];
     setUserMinutes(nextMinutes);
-    const asksToDispatch = /(תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed);
+    const asksToDispatch = /(מבקש|מזעיק|מזמין|קורא|צריך|תזעיק|תקרא|להזעיק|הוזעק|תקפיץ|תזמין|תנייד|קרא ל)/.test(trimmed) && !/(לא|אין|בלי)\s+(\S+\s+){0,2}(מבקש|מזעיק|צריך)/.test(trimmed);
     let nextUnits = units;
     if (asksToDispatch) {
       const etaFor = (kind: string) => nextClock + (kind === 'אט"ן' ? 8 : kind === 'משטרה' ? 5 : 7);
