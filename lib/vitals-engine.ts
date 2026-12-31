@@ -41,7 +41,16 @@ const BASE = { rr: 26, hr: 118, sys: 96, dia: 60, spo2: 89 };
 
 // קצב התדרדרות בדקה לפני התפתחות לחץ, ואחריה
 const RATE_OPEN = { rr: 0.7, hr: 1.5, sys: 0.3, spo2: 0.5 };
-const RATE_TENSION = { rr: 1.0, hr: 2.0, sys: 1.5, spo2: 1.0 };
+const RATE_TENSION = { rr: 0.8, hr: 1.4, sys: 0.7, spo2: 0.7 };
+
+// מודל לחץ לא-לינארי (אושר ע"י יהודה, 31.12.2026): בזמן חזה אוויר בלחץ הקצב
+// מוכפל בכל 8 דקות נוספות מתחילת הלחץ, עד פי 3. מטופל שמאטמא מאוחר מדרדר מהר.
+const TENSION_ACCEL_MINUTES = 10;
+const TENSION_MAX_MULTIPLIER = 2.5;
+export function tensionMultiplier(minutesSinceTension: number): number {
+  if (minutesSinceTension <= 0) return 1;
+  return Math.min(TENSION_MAX_MULTIPLIER, 1 + minutesSinceTension / TENSION_ACCEL_MINUTES);
+}
 
 // כמה החמצן עוזר, לפי קצב הזרימה והתקן
 const OXY_CAP: Record<OxygenLevel, number> = { high: 4, mid: 3, low: 2 };
@@ -148,6 +157,7 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   let hr = BASE.hr;
   let rr = BASE.rr;
   let oxygenGain = 0;
+  let reliefGain = 0;
   const oxyLevel: OxygenLevel = p.oxygenLevel ?? 'high';
   const oxyCap = OXY_CAP[oxyLevel];
   const oxyStep = OXY_STEP[oxyLevel];
@@ -163,10 +173,15 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     const tensionActive = !sealHeldEarly && m >= tensionStart;
     // אוויר כלוא exists רק אם המסתם נחסם, או אם האטם הונח אחרי שהלחץ כבר התפתח
     const trappedAir = blocked || (p.sealOn !== undefined && p.sealOn >= tensionStart);
-    const rate = tensionActive ? RATE_TENSION : RATE_OPEN;
+    // קצב הלחץ מאיץ עם הזמן; הקצב הפתוח נשאר לינארי
+    const accel = tensionActive ? tensionMultiplier(m - tensionStart) : 1;
+    const rate = tensionActive
+      ? { rr: RATE_TENSION.rr * accel, hr: RATE_TENSION.hr * accel, sys: RATE_TENSION.sys * accel, spo2: RATE_TENSION.spo2 * accel }
+      : RATE_OPEN;
 
-    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר וההידרדרות נעצרת לכמה דקות
-    const relieved = raisedNow && trappedAir && m - (p.sealOff ?? 0) <= 8;
+    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת (פלטו)
+    const relieved = raisedNow && trappedAir;
+    const reliefBoostWindow = m - (p.sealOff ?? 0) <= 8;
     // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול) או כשהלחץ שוחרר
     if (!evacNow && !relieved) {
       spo2 -= rate.spo2 * f;
@@ -191,14 +206,18 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
       if (rr > BASE.rr + 2) rr -= RATE_OPEN.rr * f;
     }
 
-    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר והמדדים משתפרים בבירור
+    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר, המדדים משתפרים ואז מתייצבים
     if (relieved) {
-      // שחרור האוויר הכלוא נותן קפיצה מיידית בשתי הדקות הראשונות, ואז המשך שיפור מתון
-      const boost = m - (p.sealOff ?? 0) <= 2 ? 4 : 2;
-      spo2 += boost;
-      sys += boost;
-      hr -= 2;
-      rr -= 1;
+      // שחרור האוויר הכלוא: קפיצה מהירה בשתי הדקות ואז שיפור מתון, בסך הכל עד 8 נקודות.
+      // מעבר לזה — פלטו: אין הידרדרות ואין המשך שיפור מהפציעה.
+      if (reliefBoostWindow && reliefGain < 8) {
+        const step = Math.min(m - (p.sealOff ?? 0) <= 2 ? 2 : 1, 8 - reliefGain);
+        spo2 += step;
+        sys += step;
+        reliefGain += step;
+        hr -= 1;
+        rr -= 0.5;
+      }
     }
 
     // נוזלים: רק כשיש ירידה בלחץ
@@ -215,10 +234,11 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     }
   }
 
-  spo2 = Math.min(97, Math.max(70, spo2));
-  sys = Math.min(110, Math.max(60, sys));
-  hr = Math.min(150, Math.max(60, hr));
-  rr = Math.min(40, Math.max(8, rr));
+  // רצפות נמוכות יותר: המטופל ממשיך להדרדר גם בשלב הלחץ המאוחר ולא נתקע על מספר קבוע
+  spo2 = Math.min(97, Math.max(65, spo2));
+  sys = Math.min(110, Math.max(50, sys));
+  hr = Math.min(160, Math.max(60, hr));
+  rr = Math.min(45, Math.max(8, rr));
   const dia = Math.max(35, Math.min(70, Math.round(sys * 0.62)));
 
   // הכרה נגזרת גם מסטורציה וגם מלחץ דם — לא מלחץ דם בלבד
