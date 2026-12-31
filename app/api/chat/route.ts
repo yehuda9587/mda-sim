@@ -71,7 +71,7 @@ function buildGeminiHistory(messages: Message[]): Content[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[]; seed?: number; pilot?: boolean };
+    const body = await req.json() as { messages: Message[]; scenario?: object | null; phase?: string; diagnosis?: string; userActions?: string[]; checkedStages?: string[]; nudge?: string; clock?: number; units?: { kind: string; eta: number }[]; seed?: number; pilot?: boolean; turns?: { text: string; minute: number }[] };
     const { messages, phase, diagnosis, userActions } = body;
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
@@ -79,6 +79,13 @@ export async function POST(req: NextRequest) {
     const units = deriveUnits(messages.filter((m) => m.role === 'user').map((m) => m.content));
     const seed = typeof body.seed === 'number' ? body.seed : seedFromString(String((body.scenario as any)?.name ?? 'default'));
     const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
+    // זמני הפעולות מהלקוח (טקסט + דקת תרחיש). אם אין — נפילה לאחור למרווח 2 דקות.
+    const turns: { text: string; minute: number }[] | undefined = Array.isArray(body.turns)
+      ? (body.turns as any[])
+          .filter((t) => t && typeof t.text === 'string')
+          .map((t, i) => ({ text: String(t.text), minute: typeof t.minute === 'number' ? t.minute : i * 2 }))
+      : undefined;
+    const actions: string[] | { text: string; minute: number }[] = turns && turns.length ? turns : userTexts;
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -95,7 +102,7 @@ export async function POST(req: NextRequest) {
    const summaryPrompt = `המשתמש סיים את התרחיש.
 האבחנה שהוא נתן: ${diagnosis && diagnosis.trim() ? diagnosis.trim() : '(לא ניתנה)'}
 הפק עכשיו את הסיכום הסופי בפורמט שקבעתי.
-${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון מחייב, מיוצר בקוד): ${describeTimeline(seed, clock, userTexts)}.
+${engineApplies(scenario) ? `יומן האירועים והמדדים (נתון מחייב, מיוצר בקוד): ${describeTimeline(seed, clock, actions)}.
 בשורה נפרדת בסוף: האם ההידרדרות נבעה מהפציעה או מפעולה שלא בוצעה, ואיזו פעולה הייתה משנה את המסלול. אסור לרמוז סיבתיות שאינה בציר, ואסור לייחס את ההידרדרות לעיכוב בביצוע פעולה – עיכוב כזה נכתב ב"מה חסר" בלבד. אם המדדים ביומן התייצבו או השתפרו — כתוב במפורש שלא הייתה הידרדרות או שהיא נעצרה, ואל תתאר הידרדרות שאינה ביומן.` : ''}
 
 רשימת הפעולות שהמשתמש ביצע – הטקסט שלו בלבד, כלשונו:
@@ -106,7 +113,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
    const unitsNote = describeUnits(units, clock);
    const vitalsBlock = engineApplies(scenario)
       ? (() => {
-          const v = computeVitals({ seed, minutes: clock, actions: userTexts });
+          const v = computeVitals({ seed, minutes: clock, actions });
           return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v)}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש.\n\n`;
         })()
       : '';
