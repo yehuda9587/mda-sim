@@ -3,6 +3,7 @@ import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
 import { deriveUnits, describeUnits, dispatchWithoutUnit } from '@/lib/dispatch';
+import { appliesSeal } from '@/lib/action-parser';
 import { computeVitals, describeVitals, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
@@ -120,7 +121,8 @@ export async function POST(req: NextRequest) {
     const lastUserMsg = messages[messages.length - 1]?.content ?? '';
     const priorUserText = userTexts.slice(0, -1).join(' ');
     const openingMsg = messages[0]?.role === 'assistant' ? messages[0].content : '';
-    const woundGate = messages.length > 1 && SEAL_APPLY.test(lastUserMsg) && !EXPOSURE_EVIDENCE.test(priorUserText) && !EXPOSURE_EVIDENCE.test(lastUserMsg) && !OPENING_WOUND.test(openingMsg);
+    // השער חל על הנחת אשרמן בפועל בלבד — "אשרמן?" או "לא מניח אשרמן" אינם הנחה
+    const woundGate = messages.length > 1 && appliesSeal(lastUserMsg) && !EXPOSURE_EVIDENCE.test(priorUserText) && !EXPOSURE_EVIDENCE.test(lastUserMsg) && !OPENING_WOUND.test(openingMsg);
     // זמני הפעולות מהלקוח (טקסט + דקת תרחיש). אם אין — נפילה לאחור למרווח 2 דקות.
     const turns: { text: string; minute: number }[] | undefined = Array.isArray(body.turns)
       ? (body.turns as any[])
