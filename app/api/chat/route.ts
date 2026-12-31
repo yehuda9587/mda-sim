@@ -38,9 +38,20 @@ const LEAK_RES: RegExp[] = [
   /```json[\s\S]*?```/g,
 ];
 
+const TYPO_FIX: [RegExp, string][] = [
+  [/חובברה/g, 'חוברה'],
+  [/חובבר/g, 'חובר'],
+  [/המטופל קובע ללוח/g, 'המטופל קובע ללוח'],
+];
+
 function sanitize(text: string): string {
-  return LEAK_RES.reduce((t, re) => t.replace(re, ''), text).trim();
+  const cleaned = LEAK_RES.reduce((t, re) => t.replace(re, ''), text).trim();
+  return TYPO_FIX.reduce((t, [re, to]) => t.replace(re, to), cleaned);
 }
+
+// שער קוד: אסור שהבוחן יפיק סיכום או ישאל "האם סיימת" באמצע התרחיש
+const SUMMARY_LEAK = /^#{0,4}\s*(מה בוצע נכון|מה חסר|מהלך הטיפול המושלם|אבחנה שנתן|אבחנה שנתנה|ציון סופי)/;
+const ACTION_TURN = /(מעלה|מפנה|מתחיל לפנות|פינוי|מניח|מחבר|מבצע|קובע|מפשיט|מעביר|פותח|נותן|מוריד|מרים|מזעיק|מבקש)/;
 
 function extractCaseDescription(raw: string): string {
   const lines = raw.split('\n').filter(l => {
@@ -76,7 +87,6 @@ export async function POST(req: NextRequest) {
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
     const clock = typeof body.clock === 'number' ? body.clock : 0;
-    const units = deriveUnits(messages.filter((m) => m.role === 'user').map((m) => m.content));
     const seed = typeof body.seed === 'number' ? body.seed : seedFromString(String((body.scenario as any)?.name ?? 'default'));
     const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
     // זמני הפעולות מהלקוח (טקסט + דקת תרחיש). אם אין — נפילה לאחור למרווח 2 דקות.
@@ -86,6 +96,7 @@ export async function POST(req: NextRequest) {
           .map((t, i) => ({ text: String(t.text), minute: typeof t.minute === 'number' ? t.minute : i * 2 }))
       : undefined;
     const actions: string[] | { text: string; minute: number }[] = turns && turns.length ? turns : userTexts;
+    const units = deriveUnits(actions);
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
 
     const isFirstMessage = messages.length === 1;
@@ -148,6 +159,24 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
     if (!streamResult) throw new Error('Models unavailable');
 
     const encoder = new TextEncoder();
+    const lastUserText = messages[messages.length - 1]?.content ?? '';
+    const actionTurn = ACTION_TURN.test(lastUserText);
+    let cutSummary = false;
+    const guard = (text: string): string => {
+      if (phase === 'summary') return text;
+      return text
+        .split('\n')
+        .map((line) => {
+          if (cutSummary) return '';
+          if (SUMMARY_LEAK.test(line.trim())) {
+            cutSummary = true;
+            return '';
+          }
+          if (actionTurn && /האם\s*סיימת/.test(line)) return '';
+          return line;
+        })
+        .join('\n');
+    };
     const stream = new ReadableStream({
       async start(controller) {
         try {
@@ -172,16 +201,16 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
               if (lineBuffer.includes('\n')) {
                 const lines = lineBuffer.split('\n');
                 lineBuffer = lines.pop() ?? ''; // שומרים את השורה הלא גמורה
-                const processed = sanitize(lines.join('\n'));
-                if (processed) {
+                const processed = guard(sanitize(lines.join('\n')));
+                if (processed.trim()) {
                   controller.enqueue(encoder.encode(processed + '\n'));
                 }
               }
             }
             // שליחת שאריות בסיום
             if (lineBuffer) {
-              const final = sanitize(lineBuffer);
-              if (final) controller.enqueue(encoder.encode(final));
+              const final = guard(sanitize(lineBuffer));
+              if (final.trim()) controller.enqueue(encoder.encode(final));
             }
           }
           controller.close();
