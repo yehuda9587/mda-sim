@@ -201,7 +201,8 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
             cutSummary = true;
             return '';
           }
-          if (actionTurn && /האם\s*סיימת/.test(line)) return '';
+          // שאלת הסיום שייכת לזרימת הסיום של הלקוח, לא לבוחן — היא נחתכת מכל תור רגיל
+          if (/האם\s*סיימת/.test(line)) return '';
           return line;
         })
         .join('\n');
