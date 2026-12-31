@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
+import { deriveUnits, describeUnits } from '@/lib/dispatch';
 import { computeVitals, describeVitals, engineApplies, seedFromString } from '@/lib/vitals-engine';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
     const checkedStages = Array.isArray(body.checkedStages) ? body.checkedStages : [];
     const nudge = typeof body.nudge === 'string' ? body.nudge : '';
     const clock = typeof body.clock === 'number' ? body.clock : 0;
-    const units = Array.isArray(body.units) ? (body.units as { kind: string; eta: number }[]) : [];
+    const units = deriveUnits(messages.filter((m) => m.role === 'user').map((m) => m.content));
     const seed = typeof body.seed === 'number' ? body.seed : seedFromString(String((body.scenario as any)?.name ?? 'default'));
     const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
     if (!messages?.length) return NextResponse.json({ error: 'No messages' }, { status: 400 });
@@ -102,9 +103,7 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
 
 חובה: זכה ב"מה בוצע נכון" רק על פעולות שמופיעות ברשימה הזאת או בהודעות שלו בשיחה. אסור לזכות על בדיקה, מדד, פעולה או פנייה שלא כתב – גם אם היא נכונה קלינית. מה שלא מופיע שם לא בוצע.`;
 
-   const unitsNote = units.length
-      ? `יחידות שהוזעקו (נתון מחייב): ${units.map(u => `${u.kind} — הוזעקה בדקה ${u.eta - (u.kind === 'אט"ן' ? 8 : u.kind === 'משטרה' ? 5 : 7)}, תגיע בדקה ${u.eta}, כלומר בעוד ${Math.max(0, u.eta - clock)} דקות`).join('; ')}. שעון התרחיש: דקה ${clock}.\n\n`
-      : `שעון התרחיש: דקה ${clock}. לא הוזעקה שום יחידה. אסור להכריז על ניידת, אט"ן, משטרה או כיבוי בדרך.\n\n`;
+   const unitsNote = describeUnits(units, clock);
    const vitalsBlock = engineApplies(scenario)
       ? (() => {
           const v = computeVitals({ seed, minutes: clock, actions: userTexts });
@@ -121,6 +120,8 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
       : (nudge === 'no-repeat-finish'
           ? 'המשתמש אמר שלא סיים. אסור לחזור על "האם סיימת את הטיפול?". ענה למה ששאל או תן את המשך המצב.\n\n'
           : '') + unitsNote + vitalsBlock + stagesNote + messages[messages.length - 1].content;
+
+    if (process.env.DEBUG_PROMPT) console.log('PROMPT>>>', JSON.stringify({ phase, clock, prompt: geminiPrompt.slice(0, 1200) }));
 
     let streamResult: any = null;
     const candidates = phase === 'summary' ? SUMMARY_MODELS : [CONV_MODEL];
