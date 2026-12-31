@@ -119,6 +119,9 @@ export default function MdaSimulator() {
           messages: [initMsg],
           scenario: null,
           pilot: typeof window !== 'undefined' && window.location.search.includes('pilot'),
+          seal: typeof window !== 'undefined'
+            ? (new URLSearchParams(window.location.search).get('seal') as 'blocked' | 'ok' | null) ?? undefined
+            : undefined,
           seed: newSeed,
         }),
       });
