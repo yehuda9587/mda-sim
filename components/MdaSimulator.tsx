@@ -32,6 +32,9 @@ export default function MdaSimulator() {
   const [userMinutes, setUserMinutes] = useState<number[]>([]);
   const [units, setUnits] = useState<{ kind: string; eta: number }[]>([]);
   const [seed, setSeed] = useState(0);
+  // הכרזת הגעת יחידה מיוזמת המערכת (בלי שהמשתמש ישאל) ומסירת מטופל לאט"ן
+  const [announced, setAnnounced] = useState<string[]>([]);
+  const [handedOver, setHandedOver] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -53,6 +56,23 @@ export default function MdaSimulator() {
     const id = setInterval(() => setSeconds(s => s + 1), 1000);
     return () => clearInterval(id);
   }, [timerRunning, paused]);
+
+  // הגעת יחידה מוכרזת מיוזמת המערכת ברגע שעוברת דקת ההגעה — בלי לחכות לשאלה
+  useEffect(() => {
+    if (loading || !units.length) return;
+    const realMinute = Math.floor(seconds / 60);
+    const now = Math.max(clock, realMinute);
+    const due = units.filter(u => u.eta <= now && !announced.includes(u.kind));
+    if (!due.length) return;
+    setAnnounced(prev => [...prev, ...due.map(u => u.kind)]);
+    setMessages(prev => [
+      ...prev,
+      ...due.map(u => ({
+        role: 'assistant' as const,
+        content: `${u.kind} הגיע לזירה (דקה ${u.eta}) וממתין לקבלת המטופל. מסור את המטופל.`,
+      })),
+    ]);
+  }, [seconds, clock, units, announced, loading]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -147,9 +167,19 @@ export default function MdaSimulator() {
     // "כן" נחשב סיום רק אם הבוחן שאל.
     const explicitFinish = /סיימתי|סיימת|^סיים$/.test(trimmed);
     const endConfirm = explicitFinish || (askedToFinish && /^(כן|כן\.)$/.test(trimmed));
+    // מסירת המטופל לאט"ן — אחריה הבוחן מאשר, והמערכת מבקשת אבחנה
+    const handoverNow = /(מעביר|מסרתי|מוסר|העברתי|מסירה)[^.!?\n]{0,25}(אט"ן|אטן|צוות|מטופל)/.test(trimmed);
+    // אבחנה שהמשתמש מסר מיוזמתו — לא נשאל שוב
+    const volunteeredDiagnosis = diagnosisPhase === 'none' && /אבחנה/.test(trimmed) ? trimmed : null;
 
     const userMsg: ChatMessage = { role: 'user', content: trimmed };
     const updated = [...messages, userMsg];
+
+    if (volunteeredDiagnosis) {
+      setDiagnosis(volunteeredDiagnosis);
+      setDiagnosisPhase('given');
+    }
+    if (handoverNow) setHandedOver(true);
 
     // שער 1: ענה "כן" לשאלת הסיום ועדיין לא נתן אבחנה — שואלים אותו, בלי לקרוא למודל
     if (diagnosisPhase === 'none' && endConfirm) {
@@ -190,10 +220,11 @@ export default function MdaSimulator() {
       }
     }
 
-    // שער 2: זה תור האבחנה — עוברים ישר לסיכום, עם האבחנה שלו
-    const isDiagnosisTurn = diagnosisPhase === 'awaiting';
+    // שער 2: תור האבחנה (או אבחנה שכבר נמסרה + "סיימתי") — עוברים ישר לסיכום
+    const isDiagnosisTurn = diagnosisPhase === 'awaiting' || (diagnosisPhase === 'given' && endConfirm);
+    const effectiveDiagnosis = diagnosisPhase === 'given' ? (diagnosis ?? trimmed) : trimmed;
     if (isDiagnosisTurn) {
-      setDiagnosis(trimmed);
+      setDiagnosis(effectiveDiagnosis);
       setDiagnosisPhase('given');
     }
 
@@ -222,11 +253,19 @@ export default function MdaSimulator() {
             .filter(m => m.role === 'user')
             .map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })),
           ...(isDiagnosisTurn
-            ? { phase: 'summary', diagnosis: trimmed, userActions, seed, clock: nextClock }
+            ? { phase: 'summary', diagnosis: effectiveDiagnosis, userActions, seed, clock: nextClock, turns: updated.filter(m => m.role === 'user').map((m, i) => ({ text: m.content, minute: nextMinutes[i] ?? i * 2 })) }
             : { checkedStages, clock: nextClock, units: nextUnits, seed, ...(repeatGuard ? { nudge: repeatGuard } : {}) }),
         }),
       });
       await handleStream(res);
+      // מסירת המטופל הושלמה — עוברים לשאלת האבחנה, ואז לסיכום
+      if (handoverNow && diagnosisPhase === 'none') {
+        setMessages(prev => [
+          ...prev,
+          { role: 'assistant', content: 'המסירה לאט\"ן הושלמה. לפני הסיכום: מה האבחנה שלך? כתוב אותה במילים שלך.' },
+        ]);
+        setDiagnosisPhase('awaiting');
+      }
     } catch (err: any) {
       setMessages(prev => [...prev, { role: 'assistant', content: `שגיאה: ${err.message}` }]);
     } finally {
