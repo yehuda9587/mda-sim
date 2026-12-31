@@ -136,7 +136,7 @@ export function computeVitals({ seed, minutes, actions, sealOverride }: EngineIn
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m >= p.evac;
     const sealOnNow = p.sealOn !== undefined && m > p.sealOn;
-    const raisedNow = raised && m > (p.sealOff ?? Infinity);
+    const raisedNow = raised && m >= (p.sealOff ?? Infinity);
     // מסתם חסום: הלחץ מתפתח שלוש דקות אחרי הנחת האטם, גם אם הונח מוקדם
     const tensionStart = blocked && p.sealOn !== undefined ? Math.min(tTension, p.sealOn + 3) : tTension;
     // אטם תקין שהונח לפני הלחץ — עוצר אותו; הרמה מחזירה את הפצע לפתוח
