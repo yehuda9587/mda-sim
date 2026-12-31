@@ -52,9 +52,19 @@ export function tensionMultiplier(minutesSinceTension: number): number {
   return Math.min(TENSION_MAX_MULTIPLIER, 1 + minutesSinceTension / TENSION_ACCEL_MINUTES);
 }
 
-// כמה החמצן עוזר, לפי קצב הזרימה והתקן
-const OXY_CAP: Record<OxygenLevel, number> = { high: 4, mid: 3, low: 2 };
-const OXY_STEP: Record<OxygenLevel, number> = { high: 2, mid: 1, low: 0.5 };
+// ── מודל החמצן (אושר ע"י יהודה 31.12.2026 כגורמים; המספרים הם בחירה שלי) ──
+// העלייה תלויה בארבעה דברים: קצב הזרימה וההתקן, מצב הפציעה (פצע אטום/פתוח/לחץ פעיל),
+// הסטורציה שממנה מתחילים, וזמן — עלייה הדרגתית עד תקרה. חמצן אינו מתקן פצע פתוח.
+const OXY_DEVICE: Record<OxygenLevel, number> = { high: 1, mid: 0.6, low: 0.3 };
+// 6 נקודות עלייה מקסימלית בתמיכה מלאה בפצע אטום; פצע פתוח 0.4 ממנה; לחץ פעיל 0.15
+const OXY_INJURY = { sealed: 1, open: 0.4, tension: 0.15 };
+const OXY_MAX_GAIN = 6;
+// קצב ההתקרבות לתקרה לכל דקה (עלייה הדרגתית, לא קפיצה)
+const OXY_RATE = 0.5;
+
+// ── התייצבות אחרי טיפול נכון: עוצרת את ההידרדרות, משפרת במעט, ולא מחזירה לבריאות ──
+const STABILIZE_EARLY = { spo2: 3, sys: 3, hr: 4, rr: 2 };   // אטם לפני התפתחות לחץ
+const STABILIZE_RELIEF = { spo2: 4, sys: 4, hr: 5, rr: 3 };   // שחרור אוויר כלוא
 
 export function seedFromString(s: string): number {
   let h = 2166136261;
@@ -156,11 +166,13 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   let sys = BASE.sys;
   let hr = BASE.hr;
   let rr = BASE.rr;
-  let oxygenGain = 0;
-  let reliefGain = 0;
   const oxyLevel: OxygenLevel = p.oxygenLevel ?? 'high';
-  const oxyCap = OXY_CAP[oxyLevel];
-  const oxyStep = OXY_STEP[oxyLevel];
+  const oxyDevice = OXY_DEVICE[oxyLevel];
+  // הסטורציה שממנה החמצן התחיל — התקרה נמדדת ממנה, לא מערך בסיס קבוע
+  let satAtOxygenStart: number | undefined;
+  // תמונת מצב ברגע הטיפול: היציבות נמדדת ממנה, ולכן הטיפול משפר במעט ולא מחזיר לבריאות
+  let atSeal: { spo2: number; sys: number; hr: number; rr: number } | undefined;
+  let atRelief: { spo2: number; sys: number; hr: number; rr: number } | undefined;
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m >= p.evac;
@@ -179,45 +191,45 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
       ? { rr: RATE_TENSION.rr * accel, hr: RATE_TENSION.hr * accel, sys: RATE_TENSION.sys * accel, spo2: RATE_TENSION.spo2 * accel }
       : RATE_OPEN;
 
-    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת (פלטו)
+    // הרמת אטם ששיחררה אוויר כלוא: הלחץ משתחרר — ההידרדרות נעצרת ומתייצבת
     const relieved = raisedNow && trappedAir;
-    const reliefBoostWindow = m - (p.sealOff ?? 0) <= 8;
-    // ירידה מהפציעה — נעצרת כשהמטופל כבר בפינוי (הועבר לטיפול) או כשהלחץ שוחרר
-    if (!evacNow && !relieved) {
+    // ירידה מהפציעה — נעצרת בפינוי, כשהפצע נאטם לפני שהלחץ התפתח, או כשהלחץ שוחרר
+    if (!evacNow && !relieved && !sealHeldEarly) {
       spo2 -= rate.spo2 * f;
       sys -= rate.sys * f;
       hr += rate.hr * f;
       rr += rate.rr * f;
     }
 
-    // חמצן: העלייה תלויה בקצב הזרימה ובהתקן (מסכה 10-15 ליטר = תמיכה מלאה)
-    if (p.oxygen !== undefined && m > p.oxygen && oxygenGain < oxyCap) {
-      const add = Math.min(oxyStep, oxyCap - oxygenGain);
-      spo2 += add;
-      oxygenGain += add;
+    // תמונות המצב נלכדות אחרי הירידה של הדקה שבה בוצע הטיפול
+    if (p.sealOn !== undefined && m === p.sealOn + 1 && !atSeal) atSeal = { spo2, sys, hr, rr };
+    if (relieved && !atRelief) atRelief = { spo2, sys, hr, rr };
+    if (p.oxygen !== undefined && m === p.oxygen + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
+
+    // חמצן: עלייה הדרגתית לעבר תקרה שנגזרת מהתקן, ממצב הפציעה ומהסטורציה ההתחלתית
+    if (p.oxygen !== undefined && m > p.oxygen) {
+      const injury = tensionActive ? OXY_INJURY.tension : sealOnNow && !raisedNow ? OXY_INJURY.sealed : OXY_INJURY.open;
+      const ceiling = Math.min(97, (satAtOxygenStart ?? BASE.spo2) + OXY_MAX_GAIN * oxyDevice * injury);
+      if (spo2 < ceiling) spo2 += Math.min(OXY_RATE, ceiling - spo2);
     }
 
-    // אטם שהונח לפני התפתחות לחץ: ההידרדרות נעצרת והמדדים מתייצבים
-    if (sealHeldEarly && p.sealOn !== undefined && m > p.sealOn) {
-      // האטם עוצר את הדליפה; המדדים מטפסים בחזרה לערכי הבסיס ואז מתייצבים — לא משתפרים מעבר להם
-      if (spo2 < BASE.spo2 + 3) spo2 += RATE_OPEN.spo2 * f + (m - p.sealOn <= 4 ? 0.6 : 0);
-      if (sys < BASE.sys - 1) sys += RATE_OPEN.sys * f;
-      if (hr > BASE.hr + 4) hr -= RATE_OPEN.hr * f;
-      if (rr > BASE.rr + 2) rr -= RATE_OPEN.rr * f;
+    // טיפול נכון מייצב: אין הידרדרות, יש שיפור קטן, ואין חזרה לבריאות
+    if (sealHeldEarly && atSeal) {
+      const capSpo2 = Math.min(BASE.spo2, atSeal.spo2 + STABILIZE_EARLY.spo2);
+      const capSys = Math.min(BASE.sys, atSeal.sys + STABILIZE_EARLY.sys);
+      if (spo2 < capSpo2) spo2 += Math.min(0.5, capSpo2 - spo2);
+      if (sys < capSys) sys += Math.min(0.4, capSys - sys);
+      if (hr > atSeal.hr - STABILIZE_EARLY.hr) hr -= 0.4;
+      if (rr > atSeal.rr - STABILIZE_EARLY.rr) rr -= 0.3;
     }
 
-    // הרמת אטם כשיש לחץ: האוויר הכלוא משתחרר, המדדים משתפרים ואז מתייצבים
-    if (relieved) {
-      // שחרור האוויר הכלוא: קפיצה מהירה בשתי הדקות ואז שיפור מתון, בסך הכל עד 8 נקודות.
-      // מעבר לזה — פלטו: אין הידרדרות ואין המשך שיפור מהפציעה.
-      if (reliefBoostWindow && reliefGain < 8) {
-        const step = Math.min(m - (p.sealOff ?? 0) <= 2 ? 2 : 1, 8 - reliefGain);
-        spo2 += step;
-        sys += step;
-        reliefGain += step;
-        hr -= 1;
-        rr -= 0.5;
-      }
+    if (relieved && atRelief) {
+      const capSpo2 = Math.min(BASE.spo2, atRelief.spo2 + STABILIZE_RELIEF.spo2);
+      const capSys = Math.min(BASE.sys, atRelief.sys + STABILIZE_RELIEF.sys);
+      if (spo2 < capSpo2) spo2 += Math.min(0.6, capSpo2 - spo2);
+      if (sys < capSys) sys += Math.min(0.5, capSys - sys);
+      if (hr > atRelief.hr - STABILIZE_RELIEF.hr) hr -= 0.5;
+      if (rr > atRelief.rr - STABILIZE_RELIEF.rr) rr -= 0.4;
     }
 
     // נוזלים: רק כשיש ירידה בלחץ
