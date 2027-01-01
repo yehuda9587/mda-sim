@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "outDir": ".test-build"
+  },
+  "include": ["lib/action-parser.ts", "lib/dispatch.ts", "lib/vitals-engine.ts", "lib/output-guard.ts", "test/**/*.ts"]
+}
