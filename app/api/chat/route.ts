@@ -3,8 +3,9 @@ import { GoogleGenerativeAI, Content } from '@google/generative-ai';
 import { buildSystemPrompt, getRandomScenario, Message } from '@/lib/system-prompt';
 import medicalData from '@/lib/medical_data.json';
 import { deriveUnits, describeUnits, dispatchWithoutUnit } from '@/lib/dispatch';
-import { appliesSeal, isActionQuestion, isPermissionQuestion } from '@/lib/action-parser';
-import { computeVitals, describeVitals, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
+import { appliesSeal, exposureEvidence, isActionQuestion, isPermissionQuestion } from '@/lib/action-parser';
+import { allowedVitalNumbers, describeEngineState, describeTimeline, engineApplies, seedFromString } from '@/lib/vitals-engine';
+import { guardText } from '@/lib/output-guard';
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
@@ -63,8 +64,6 @@ function sanitize(text: string): string {
 // שער קוד: אסור שהבוחן יפיק סיכום או ישאל "האם סיימת" באמצע התרחיש
 const SUMMARY_LEAK = /^#{0,4}\s*(מה בוצע נכון|מה חסר|מהלך הטיפול המושלם|אבחנה שנתן|אבחנה שנתנה|ציון סופי)/;
 const ACTION_TURN = /(מעלה|מפנה|מתחיל לפנות|פינוי|מניח|מחבר|מבצע|קובע|מפשיט|מעביר|מוסר|מסרתי|פותח|נותן|מוריד|מרים|מזעיק|מבקש)/;
-// האזנה לקולות נשימה אינה בסמכות החובש — מסירים אותה מכל תשובה, כולל הסיכום
-const AUSCULTATION = /קולות נשימה|האזנה|מאזין|האזין|סטטוסקופ/;
 
 function extractCaseDescription(raw: string): string {
   const lines = raw.split('\n').filter(l => {
@@ -124,8 +123,8 @@ export async function POST(req: NextRequest) {
     const userTexts = messages.filter((m) => m.role === 'user').map((m) => m.content);
     // שער איתור פצע: הנחת אשרמן בלי שהמתרגל הפשיט/בדק את החזה ובלי פצע גלוי בפתיחה.
     const SEAL_APPLY = /(אשרמן|אטם|אוטם|חבישה אוטמת)/;
-    // כולל הווה, נקבה, רבים ושם פועל — "מפשיט את כל הגוף" היא הפשטה בדיוק כמו "הפשטתי"
-    const EXPOSURE_EVIDENCE = /(הפשט|מפשיט|מפשיטה|מפשיטים|להפשיט|חשפתי|חושף|חזה חשוף|מאתר|איתרתי|מצאתי|מוצא|רואה פצע|בודק את בית החזה|בודק את החזה|בודק חזה|בודק את כל הגוף|בודק גם את הגב|בדיקה מלאה|כל הגוף|גם הגב)/;
+    // כולל הווה, נקבה, רבים ושם פועל — "מפשיט את כל הגוף" היא הפשטה בדיוק כמו "הפשטתי".
+    // נבדק לפי תת-פסוקית ושלילה (exposureEvidence), כדי ש"לא מפשיט, מניח אשרמן" לא ייחשב הפשטה.
     const OPENING_WOUND = /(פצע (מדמם|חודר|יונק|פתוח)|דימום בבית החזה|פצע בבית החזה|פצע ירי|פצע דקירה)/;
     const lastUserMsg = messages[messages.length - 1]?.content ?? '';
     // מדידה חוזרת: אותו מדד נשאל יותר מפעם אחת — אז מחזירים ערך ולא "אין קריאה אמינה"
@@ -140,7 +139,8 @@ export async function POST(req: NextRequest) {
     const priorUserText = userTexts.slice(0, -1).join(' ');
     const openingMsg = messages[0]?.role === 'assistant' ? messages[0].content : '';
     // השער חל על הנחת אשרמן בפועל בלבד — "אשרמן?" או "לא מניח אשרמן" אינם הנחה
-    const woundGate = messages.length > 1 && appliesSeal(lastUserMsg) && !EXPOSURE_EVIDENCE.test(priorUserText) && !EXPOSURE_EVIDENCE.test(lastUserMsg) && !OPENING_WOUND.test(openingMsg);
+    const exposureSeen = exposureEvidence(priorUserText) || exposureEvidence(lastUserMsg);
+    const woundGate = messages.length > 1 && appliesSeal(lastUserMsg) && !exposureSeen && !OPENING_WOUND.test(openingMsg);
     // זמני הפעולות מהלקוח (טקסט + דקת תרחיש). אם אין — נפילה לאחור למרווח 2 דקות.
     const turns: { text: string; minute: number }[] | undefined = Array.isArray(body.turns)
       ? (body.turns as any[])
@@ -199,12 +199,14 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
 אם הבוחן עצמו ניסח דיווח או תדרוך לאט"ן, זה לא נחשב פעולה של המשתמש: אל תזכה על "דיווח מסודר", "מסירת דיווח" או "תדרוך" אלא אם המשתמש כתב את תוכן הדיווח. מסירת המטופל היא פעולה, לא דיווח מקדים.`;
 
    const unitsNote = describeUnits(units, clock);
-   const vitalsBlock = engineApplies(scenario)
-      ? (() => {
-          const v = computeVitals({ seed, minutes: clock, actions, sealOverride, clock });
-          return `══ מדדי המטופל עכשיו (נתון מחייב, אל תמציא אחר) ══\n${describeVitals(v, { repeat: repeatMeasure })}\n${v.spo2 < 92 || v.sys < 90 ? 'המגמה: הידרדרות מתמשכת מהפציעה.' : 'המגמה: יציב ביחס לפציעה.'} מסור רק את המדד שהתבקש, בדיוק במספרים שכאן. מדד שנשאל ולא נמדד בתור הזה — חזור על הערך האחרון עם הדקה שלו.\n\n`;
-        })()
+   // בלוק מצב המנוע: שעון, יומן פעולות שהקוד זיהה, מדדים עכשיו ומדדים שנמסרו קודם.
+   // הבוחן מקבל אותו בכל תור ואינו משחזר את האירוע מ-10 ההודעות האחרונות.
+   const engineAppliesNow = engineApplies(scenario);
+   const vitalsBlock = engineAppliesNow
+      ? describeEngineState(seed, clock, actions, sealOverride, { repeat: repeatMeasure })
       : '';
+   // רשימת המספרים המותרים לבוחן — משמשת את שער הפלט (רק כשיש מנוע)
+   const allowedNumbers = engineAppliesNow ? allowedVitalNumbers(seed, clock, actions, sealOverride) : undefined;
    const woundNote = woundGate ? 'המתרגל מניח אשרמן אבל לא איתר פצע בבית החזה (לא הפשיט ולא בדק את החזה). אמור רק: "לא זוהה פצע בבית החזה." אל תדריך אותו מה לעשות, אל תזכה בפעולה ואל תתאר הנחה של אטם.\n\n' : '';
    const stagesNote = checkedStages.length
       ? `סטטוס בדיקות לפי הודעות המשתמש: ${checkedStages.join(', ')}. שלב שלא מופיע שם – טרם נבדק, ואסור לדווח עליו ממצא.\n\n`
@@ -238,37 +240,30 @@ ${(userActions && userActions.length ? userActions : ['(אין)']).map((a, i) =>
 
     const encoder = new TextEncoder();
     const lastUserText = messages[messages.length - 1]?.content ?? '';
-    const actionTurn = ACTION_TURN.test(lastUserText) || /\?/.test(lastUserText);
+    const guardOptions = { phase: (phase === 'summary' ? 'summary' : 'scenario') as 'summary' | 'scenario', allowed: allowedNumbers };
     let cutSummary = false;
     const guard = (text: string): string => {
-      // מסירים משפטים שמזכירים האזנה, לא את כל השורה — כדי לא לרוקן את התשובה
-      text = text
-        .split('\n')
-        .map((line) =>
-          AUSCULTATION.test(line)
-            ? line
-                .split(/(?<=[.!?])\s+/)
-                .filter((sent) => !AUSCULTATION.test(sent))
-                .join(' ')
-                .trim()
-            : line
-        )
-        .filter((line) => line.trim().length > 0 || line === '')
-        .join('\n');
-      if (phase === 'summary') return text;
-      return text
-        .split('\n')
-        .map((line) => {
-          if (cutSummary) return '';
-          if (SUMMARY_LEAK.test(line.trim())) {
-            cutSummary = true;
-            return '';
-          }
-          // שאלת הסיום שייכת לזרימת הסיום של הלקוח, לא לבוחן — היא נחתכת מכל תור רגיל
-          if (/האם\s*סיימת/.test(line)) return '';
-          return line;
-        })
-        .join('\n');
+      let t = text;
+      if (guardOptions.phase !== 'summary') {
+        // סיכום שהבוחן התחיל באמצע התרחיש נחתך, וגם שאלת הסיום שייכת לזרימת הסיום של הלקוח
+        t = t
+          .split('\n')
+          .map((line) => {
+            if (cutSummary) return '';
+            if (SUMMARY_LEAK.test(line.trim())) {
+              cutSummary = true;
+              return '';
+            }
+            if (/האם\s*סיימת/.test(line)) return '';
+            return line;
+          })
+          .join('\n');
+      }
+      const { text: cleaned, flags } = guardText(t, guardOptions);
+      if (flags.length && process.env.DEBUG_PROMPT) {
+        console.log('GUARD>>>', JSON.stringify({ phase, clock, flags }));
+      }
+      return cleaned;
     };
     let sentAny = false;
     const stream = new ReadableStream({
