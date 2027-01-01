@@ -79,7 +79,7 @@ npm run dev
 ## בדיקות
 
 ```bash
-npm test    # tsc -p tsconfig.test.json && node --test .test-build/test
+npm test    # tsc -p tsconfig.test.json && node --test '.test-build/test/*.test.js'
 ```
 
 הבדיקות מכסות פסוקיות חיוביות ושליליות: הזעקה עם הסתייגות, ביטול יחידה, יחידה כפולה, כוונה מול ביצוע, שלילה לפני ואחרי הפועל, הרמה והנחה מחדש של אשרמן, גישה ורידית מול נוזלים, תכנון פינוי מול פינוי, ושער הפלט.
