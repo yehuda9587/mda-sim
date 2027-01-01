@@ -10,6 +10,7 @@ import {
   LEG_RAISE,
   OxygenLevel,
   oxygenMinute,
+  oxygenTimeline,
   SEAL_OFF,
   SEAL_ON,
   sealTimeline,
@@ -100,6 +101,7 @@ export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean 
 
 interface Parsed {
   sealEvents?: { minute: number; on: boolean }[];
+  oxygenEvents?: { minute: number; level: OxygenLevel }[];
   oxygen?: number;
   oxygenLevel?: OxygenLevel;
   sealOn?: number;
@@ -130,7 +132,8 @@ function toEvents(actions: string[] | ActionEvent[], clock = 0): ActionEvent[] {
 export function parseActions(actions: string[] | ActionEvent[], clock = 0): Parsed {
   const events = toEvents(actions, clock);
   const p: Parsed = {};
-  const oxy = oxygenMinute(events);
+  p.oxygenEvents = oxygenTimeline(events);
+  const oxy = p.oxygenEvents[0];
   if (oxy) {
     p.oxygen = oxy.minute;
     p.oxygenLevel = oxy.level;
@@ -168,14 +171,15 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   let sys = BASE.sys;
   let hr = BASE.hr;
   let rr = BASE.rr;
-  const oxyLevel: OxygenLevel = p.oxygenLevel ?? 'high';
-  const oxyDevice = OXY_DEVICE[oxyLevel];
+  const oxygenEvents = p.oxygenEvents ?? [];
+  const oxygenStart = oxygenEvents[0]?.minute ?? p.oxygen;
   // הסטורציה שממנה החמצן התחיל — התקרה נמדדת ממנה, לא מערך בסיס קבוע
   let satAtOxygenStart: number | undefined;
   // תמונת מצב ברגע הטיפול: היציבות נמדדת ממנה, ולכן הטיפול משפר במעט ולא מחזיר לבריאות
   let atSeal: { spo2: number; sys: number; hr: number; rr: number } | undefined;
   let atRelief: { spo2: number; sys: number; hr: number; rr: number } | undefined;
   let atEvac: { spo2: number; sys: number; hr: number; rr: number } | undefined;
+  let fluidGain = 0;
 
   for (let m = 1; m <= t; m++) {
     const evacNow = p.evac !== undefined && m > p.evac;
@@ -213,20 +217,24 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
     if (relieved && !atRelief) atRelief = { spo2, sys, hr, rr };
     if (!relieved && atRelief) atRelief = undefined; // הנחה מחדש: שחרור חדש ילכד תמונת מצב חדשה
     if (evacNow && !atEvac) atEvac = { spo2, sys, hr, rr };
-    if (p.oxygen !== undefined && m === p.oxygen + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
-    // עוגן התקרה מתעדכן כשהפצע מטופל — אחרת חמצן מאוחר ננעל לתקרה נמו�וכה לתמיד
+    if (oxygenStart !== undefined && m === oxygenStart + 1 && satAtOxygenStart === undefined) satAtOxygenStart = spo2;
+    // עוגן התקרה מתעדכן כשהפצע מטופל — אחרת חמצן מאוחר ננעל לתקרה נמוכה לתמיד
     if (satAtOxygenStart !== undefined) {
       if (atSeal && atSeal.spo2 > satAtOxygenStart) satAtOxygenStart = atSeal.spo2;
       if (atRelief && atRelief.spo2 > satAtOxygenStart) satAtOxygenStart = atRelief.spo2;
     }
 
-    // חמצן: עלייה הדרגתית לעבר תקרה שנגזרת מהתקן, ממצב הפציעה ומהסטורציה ההתחלתית
-    if (p.oxygen !== undefined && m > p.oxygen) {
+    // חמצן: עלייה הדרגתית לעבר תקרה שנגזרת מהתקן, ממצב הפציעה ומהסטורציה ההתחלתית.
+    // ההתקן בזמן נתון הוא האחרון שהוחלף — העלאה מ-2 ליטר ל-15 ליטר נכנסת לתוקף
+    const oxyNow = [...oxygenEvents].reverse().find((e) => e.minute < m);
+    const oxyDevice = oxyNow ? OXY_DEVICE[oxyNow.level] : 0;
+    if (oxyNow && m > oxyNow.minute) {
       const injury = pressureActive ? OXY_INJURY.tension : sealOnNow && !raisedNow ? OXY_INJURY.sealed : OXY_INJURY.open;
       // ככל שהסטורציה ההתחלתית נמוכה יותר יש יותר מרווח לעלייה (עד פי 1.5), ובסטורציה גבוהה פחות
       const headroom = Math.max(0.6, Math.min(1.5, (97 - (satAtOxygenStart ?? BASE.spo2)) / 8));
       const ceiling = Math.min(97, (satAtOxygenStart ?? BASE.spo2) + OXY_MAX_GAIN * oxyDevice * injury * headroom);
-      if (spo2 < ceiling) spo2 += Math.min(OXY_RATE, ceiling - spo2);
+      // קצב ההתקרבות תלוי גם בהתקן — מסכה מעלה מהר, נזלת לאט
+      if (spo2 < ceiling) spo2 += Math.min(OXY_RATE * (0.4 + 0.6 * oxyDevice), ceiling - spo2);
     }
 
     // טיפול נכון מייצב: אין הידרדרות, יש שיפור קטן, ואין חזרה לבריאות
@@ -248,9 +256,12 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
       if (rr > atRelief.rr - STABILIZE_RELIEF.rr) rr -= 0.4;
     }
 
-    // נוזלים: רק כשיש ירידה בלחץ
-    if (p.fluids !== undefined && m > p.fluids && sys < 90 && !evacNow) {
-      sys += 0.8;
+    // נוזלים: רק כשיש ירידה בלחץ, בסך הכל עד 10 נקודות, ובחזה אוויר בלחץ ההשפעה קטנה
+    // (נוזלים אינם מטפלים בהלם חסימתי, והם אינם מחליפים שחרור לחץ)
+    if (p.fluids !== undefined && m > p.fluids && sys < 90 && !evacNow && fluidGain < 10) {
+      const step = Math.min(pressureActive ? 0.2 : 0.8, 10 - fluidGain);
+      sys += step;
+      fluidGain += step;
     }
 
     // חסימה בכל דקה: הערכים הפנימיים לא בורחים הרחק מתחת לתצוגה
@@ -277,18 +288,26 @@ export function computeVitals({ seed, minutes, actions, sealOverride, clock }: E
   hr = Math.min(160, Math.max(60, hr));
   rr = Math.min(45, Math.max(8, rr));
   const dia = Math.max(35, Math.min(70, Math.round(sys * 0.62)));
+  // מעגלים קודם, ואז גוזרים הכרה — שהמצב הנאמר יתאים למספר שמוצג
+  const outSpo2 = Math.round(spo2);
+  const outSys = Math.round(sys);
 
-  // הכרה נגזרת גם מסטורציה וגם מלחץ דם — לא מלחץ דם בלבד
   const consciousness =
-    spo2 < 80 || sys < 75 ? 'מגיב לכאב (P)' : spo2 < 88 || sys < 90 ? 'מגיב לקול (V)' : 'ערני (A)';
+    outSpo2 < 70 || outSys < 60
+      ? 'לא מגיב (U)'
+      : outSpo2 < 80 || outSys < 75
+      ? 'מגיב לכאב (P)'
+      : outSpo2 < 88 || outSys < 90
+      ? 'מגיב לקול (V)'
+      : 'ערני (A)';
 
   return {
     minute: t,
     rr: Math.round(rr),
     hr: Math.round(hr),
-    sys: Math.round(sys),
+    sys: outSys,
     dia,
-    spo2: Math.round(spo2),
+    spo2: outSpo2,
     consciousness,
   };
 }
@@ -316,33 +335,45 @@ export function describeTimeline(
   sealOverride?: 'blocked' | 'ok',
   clock?: number
 ): string {
-  const p = parseActions(actions, clock ?? minutes);
-  const parts: string[] = [];
-  const mark = (label: string, m?: number) => {
-    if (m !== undefined) parts.push(`${label} בדקה ${m}`);
-  };
-  mark(p.oxygen !== undefined ? `חמצן (${OXY_LABEL[p.oxygenLevel ?? 'high']})` : 'חמצן', p.oxygen);
-  mark('אשרמן', p.sealOn);
-  mark('הרמת אשרמן', p.sealOff);
-  mark('נוזלים', p.fluids);
-  mark('פינוי', p.evac);
+  const t = Math.max(0, Math.round(minutes));
+  const p = parseActions(actions, clock ?? t);
+  const events = (p.sealEvents ?? []).filter((e) => e.minute <= t);
+  const firstSealOn = events.find((e) => e.on)?.minute;
+  const firstSealOff = events.find((e) => !e.on && e.minute >= (firstSealOn ?? 0))?.minute;
   const tTension = tensionMinute(seed);
   const blocked = valveBlocks(seed, sealOverride);
-  const sealEarly = p.sealOn !== undefined && p.sealOn < tTension;
-  const events = parts.length ? `אירועים: ${parts.join(', ')}. ` : '';
-  // האם ההסרה בוצעה בזמן ההידרדרות, או רק במסירה/בפינוי
-  const removedDuringRun = p.sealOff !== undefined && (p.evac === undefined || p.sealOff < p.evac);
-  const story = blocked && p.sealOn !== undefined
-    ? `המסתם של האטם נחסם, וחזה אוויר בלחץ התפתח למרות האטם (מדקה ${Math.min(tTension, p.sealOn + 3)})${
-        p.sealOff === undefined
-          ? '; האטם לא הורם'
-          : removedDuringRun
-          ? `; הרמת האטם בדקה ${p.sealOff} שיחררה את האוויר ושיפרה את המדדים`
-          : `; האטם הוסר רק במסירה/בפינוי (דקה ${p.sealOff}), לאחר שההידרדרות כבר התרחשה — אין לזכות על הסרה מתקנת`
-      }`
-    : sealEarly
-    ? `אטם תקין הונח בדקה ${p.sealOn} ומנע התפתחות חזה אוויר בלחץ (שאחרת היה מתפתח בדקה ${tTension})`
-    : `חזה אוויר בלחץ התפתח בדקה ${tTension}`;
+
+  // יומן כרונולוגי, ורק אירועים שקרו עד הדקה הזו — לא אירועים עתידיים
+  const log: { minute: number; label: string }[] = [];
+  for (const e of p.oxygenEvents ?? []) if (e.minute <= t) log.push({ minute: e.minute, label: `חמצן (${OXY_LABEL[e.level]})` });
+  for (const e of events) log.push({ minute: e.minute, label: e.on ? 'אשרמן' : 'הרמת אשרמן' });
+  if (p.fluids !== undefined && p.fluids <= t) log.push({ minute: p.fluids, label: 'נוזלים' });
+  if (p.legRaise !== undefined && p.legRaise <= t) log.push({ minute: p.legRaise, label: 'הרמת רגליים' });
+  if (p.evac !== undefined && p.evac <= t) log.push({ minute: p.evac, label: 'פינוי' });
+  log.sort((a, b) => a.minute - b.minute);
+  const eventsText = log.length ? `אירועים: ${log.map((e) => `${e.label} בדקה ${e.minute}`).join(', ')}. ` : '';
+
+  // הסרת אטם נחשבת פעולה מתקנת רק אם הייתה הנחה לפניה ובזמן ההידרדרות
+  const reliefCounts = firstSealOn !== undefined && firstSealOff !== undefined && firstSealOff < t;
+  const tensionStart = blocked && firstSealOn !== undefined ? Math.min(tTension, firstSealOn + 3) : tTension;
+
+  let story: string;
+  if (blocked && firstSealOn !== undefined) {
+    story = t >= tensionStart
+      ? `המסתם של האטם נחסם, וחזה אוויר בלחץ התפתח למרות האטם (מדקה ${tensionStart})`
+      : `המסתם של האטם נחסם, אך הלחץ טרם התפתח עד דקה ${t} (היה מתפתח בדקה ${tensionStart})`;
+    if (reliefCounts) story += `; הרמת האטם בדקה ${firstSealOff} שיחררה את האוויר והמדדים התייצבו`;
+    else if (events.some((e) => e.on)) story += '; האטם לא הורם';
+  } else if (!blocked && firstSealOn !== undefined && firstSealOn < tTension) {
+    story = t >= tTension
+      ? `אטם תקין הונח בדקה ${firstSealOn} ומנע התפתחות חזה אוויר בלחץ (שאחרת היה מתפתח בדקה ${tTension})`
+      : `אטם תקין הונח בדקה ${firstSealOn}; הלחץ היה אמור להתפתח בדקה ${tTension} וטרם הגענו לשם`;
+  } else if (t >= tTension) {
+    story = `חזה אוויר בלחץ התפתח בדקה ${tTension}`;
+  } else {
+    story = `עד דקה ${t} לא התפתח חזה אוויר בלחץ (היה מתפתח בדקה ${tTension})`;
+  }
+
   const vitals = computeVitals({ seed, minutes, actions, sealOverride, clock: clock ?? minutes });
-  return `${events}${story}. סוף המעקב: ${describeVitals(vitals)}`;
+  return `${eventsText}${story}. סוף המעקב: ${describeVitals(vitals)}`;
 }

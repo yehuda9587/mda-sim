@@ -55,7 +55,9 @@ export function negatedBefore(clause: string, index: number, window = 40): boole
   const before = clause.slice(0, index);
   const cut = Math.max(before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf(':'));
   const seg = (cut >= 0 ? before.slice(cut + 1) : before).slice(-window);
-  if (NEGATOR.test(' ' + seg)) return true;
+  // "לא רק מניח אשרמן" אינו שלילה
+  const cleaned = seg.replace(/לא\s+רק/g, '');
+  if (NEGATOR.test(' ' + cleaned)) return true;
   // שלילה שמגיעה אחרי הפעולה באותה פסוקית: "מניח אשרמן — לא, רגע"
   const after = clause.slice(index).slice(0, 30);
   return /(?:^|\s)(לא|בלי|בעצם לא)(?:\s|,|$)/.test(after);
@@ -83,8 +85,15 @@ export function firstActionMinute(
 
 // ── אשרמן ──────────────────────────────────────────────────────────────────
 // הנחה: פועל + אשרמן/שסתום/אטם, או אשרמן + ניסוח סביל מפורש. "אוטם" לבדו אינו פעולה.
-export const SEAL_ON =
-  /(?:^|[\s,])(מניח|מניחה|מניחים|הנחתי|הנחת|הנחנו|שמתי|שמנו|שם|שמה|שמים|מאטם|מאטמת|מאטמים|אטמתי|מכסה|מדביק|מדביקה|מהדק|מחבר|מחברת|להניח|לשים|לאטום|לכסות|להדביק)[^.!?\n]{0,22}(אשרמן|שסתום|אטם|אטימה|חבישה אוטמת)|(אשרמן|שסתום|אטם|אטימה)[^.!?\n]{0,14}(הונח|הונחה|הודבק|הודבקה)/;
+const SEAL_NOUN = '(אשרמן|שסתום|אטם|אטימה|חוסם|חבישה אוטמת|כיסוי אטום)';
+const SEAL_VERB =
+  '(מניח|מניחה|מניחים|הנחתי|הנחת|הנחנו|שמתי|שמנו|שם|שמה|שמים|מאטם|מאטמת|מאטמים|אטמתי|מכסה|מדביק|מדביקה|הדבקתי|מהדק|מחבר|מחברת|להניח|לשים|לאטום|לכסות|להדביק)';
+export const SEAL_ON = new RegExp(
+  `(?:^|[\\s,])${SEAL_VERB}[^.!?\\n]{0,22}${SEAL_NOUN}` +          // פועל ואז מושא
+  `|${SEAL_NOUN}[^.!?\\n]{0,14}(הונח|הונחה|הודבק|הודבקה)` +          // סביל
+  `|(?:^|[\\s,])(אטמתי|מאטם|מאטמת|אוטם)[^.!?\\n]{0,12}את\\s+הפצע` + // אטימת הפצע בלי שם האטם
+  `|${SEAL_NOUN}[^.!?\\n]{0,6},\\s*(מניח|שמתי|אטמתי|הדבקתי)`          // מושא לפני הפועל
+);
 
 // הסרה/הרמה: פועל + אשרמן, או אשרמן + סביל
 export const SEAL_OFF =
@@ -94,7 +103,9 @@ export const SEAL_OFF =
 export type OxygenLevel = 'high' | 'mid' | 'low';
 
 const OXY_VERB =
-  /(?:^|[\s,])(נותן|נותנת|נותנים|נתתי|מחבר|מחברת|מחברים|חיברתי|מתחיל|מתחילה|מתחילים|התחלתי|מפעיל|מפעילה|הפעלתי|מזרים|מספק|מניח|מניחה|שם|שמה|לתת|לחבר|להפעיל|להניח|לשים)[^.!?\n]{0,22}חמצן|חמצן[^.!?\n]{0,22}(נותן|נתתי|מחבר|חיברתי|מפעיל|מזרים)/;
+  /(?:^|[\s,])(נותן|נותנת|נותנים|נתתי|מחבר|מחברת|מחברים|חיברתי|מתחיל|מתחילה|מתחילים|התחלתי|מפעיל|מפעילה|הפעלתי|מזרים|מספק|מניח|מניחה|שם|שמה|לתת|לחבר|להפעיל|להניח|לשים|מעביר|העברתי|מעבירה)[^.!?\n]{0,22}חמצן|חמצן[^.!?\n]{0,22}(נותן|נתתי|מחבר|חיברתי|מפעיל|מזרים)/;
+// "שמתי קנולה" / "העברתי לנזלת" — התקן חמצן בלי המילה חמצן
+const OXY_CANNULA = /(?:^|[\s,])(שמתי|שם|שמה|מניח|מניחה|מחבר|חיברתי|מעביר|העברתי)[^.!?\n]{0,14}(קנולה|נזלת)/;
 const OXY_FLOW = /חמצן[^.!?\n\d]{0,28}(\d{1,2})\s*(?:ליטר|ל\/ד|ליטרים|L(?:\/min)?)/i;
 const OXY_DEVICE = /(?:מסכת?\s*חמצן|חמצן[^.!?\n]{0,22}(?:מסכה|מסכת|נזלת|קנולה)|נזלת[^.!?\n]{0,10}חמצן)/;
 const DEVICE_MASK = /(מסכה|מסכת|מסיכה|מסיכת|mask)/i;
@@ -117,13 +128,29 @@ export function oxygenLevelOf(clause: string): OxygenLevel {
   return 'high';
 }
 
+/** כל אירועי החמצן לפי הסדר — כך העלאה מ-2 ליטר ל-15 ליטר נספרת */
+export function oxygenTimeline(events: ActionEvent[]): { minute: number; level: OxygenLevel }[] {
+  const out: { minute: number; level: OxygenLevel }[] = [];
+  for (const e of events) {
+    for (const c of clauses(e.text)) {
+      if (isQuestionOnly(c) || NOT_YET.test(c)) continue;
+      if (!(OXY_VERB.test(c) || OXY_FLOW.test(c) || OXY_CANNULA.test(c))) continue;
+      const m = OXY_VERB.exec(c) ?? OXY_FLOW.exec(c) ?? OXY_CANNULA.exec(c);
+      if (m && negatedBefore(c, m.index)) continue;
+      out.push({ minute: e.minute, level: oxygenLevelOf(c) });
+      break;
+    }
+  }
+  return out.sort((a, b) => a.minute - b.minute);
+}
+
 export function oxygenMinute(events: ActionEvent[]): { minute: number; level: OxygenLevel } | undefined {
   for (const e of events) {
     for (const c of clauses(e.text)) {
       if (isQuestionOnly(c)) continue;
       // התקן לבדו ("מסכת חמצן בתיק") אינו מתן; צריך פועל או קצב זרימה מפורש
-      if (!(OXY_VERB.test(c) || OXY_FLOW.test(c))) continue;
-      const m = OXY_VERB.exec(c) ?? OXY_FLOW.exec(c);
+      if (!(OXY_VERB.test(c) || OXY_FLOW.test(c) || OXY_CANNULA.test(c))) continue;
+      const m = OXY_VERB.exec(c) ?? OXY_FLOW.exec(c) ?? OXY_CANNULA.exec(c);
       if (m && negatedBefore(c, m.index)) continue;
       return { minute: e.minute, level: oxygenLevelOf(c) };
     }
