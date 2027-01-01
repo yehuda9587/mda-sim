@@ -5,8 +5,10 @@
 import {
   ActionEvent,
   EVAC,
+  EVAC_PLAN,
   firstActionMinute,
   FLUIDS,
+  IV_ACCESS,
   LEG_RAISE,
   OxygenLevel,
   oxygenMinute,
@@ -99,7 +101,7 @@ export function valveBlocks(seed: number, override?: 'blocked' | 'ok'): boolean 
   return x - Math.floor(x) < 0.25;
 }
 
-interface Parsed {
+export interface Parsed {
   sealEvents?: { minute: number; on: boolean }[];
   oxygenEvents?: { minute: number; level: OxygenLevel }[];
   oxygen?: number;
@@ -107,6 +109,7 @@ interface Parsed {
   sealOn?: number;
   sealOff?: number;
   fluids?: number;
+  ivAccess?: number;
   legRaise?: number;
   evac?: number;
 }
@@ -141,9 +144,12 @@ export function parseActions(actions: string[] | ActionEvent[], clock = 0): Pars
   p.sealEvents = sealTimeline(events);
   p.sealOff = firstActionMinute(events, SEAL_OFF);
   p.sealOn = firstActionMinute(events, SEAL_ON);
+  // גישה ורידית (פתיחת קו) אינה מתן נוזלים — היא נרשמת בנפרד ואינה משנה מדדים
+  p.ivAccess = firstActionMinute(events, IV_ACCESS);
   p.fluids = firstActionMinute(events, FLUIDS);
   p.legRaise = firstActionMinute(events, LEG_RAISE);
-  p.evac = firstActionMinute(events, EVAC);
+  // "מתכנן פינוי" אינו פינוי בפועל
+  p.evac = firstActionMinute(events, EVAC, { exclude: EVAC_PLAN });
   return p;
 }
 
@@ -327,6 +333,89 @@ const OXY_LABEL: Record<OxygenLevel, string> = {
   low: 'זרימה נמוכה (נזלת/קנולה)',
 };
 
+/** יומן האירועים הדטרמיניסטי: כל מה שהמנוע זיהה עד הדקה הנתונה, לפי סדר. */
+export function actionLog(p: Parsed, until: number): { minute: number; label: string }[] {
+  const log: { minute: number; label: string }[] = [];
+  for (const e of p.oxygenEvents ?? []) if (e.minute <= until) log.push({ minute: e.minute, label: `חמצן (${OXY_LABEL[e.level]})` });
+  for (const e of p.sealEvents ?? []) if (e.minute <= until) log.push({ minute: e.minute, label: e.on ? 'אשרמן' : 'הרמת אשרמן' });
+  if (p.ivAccess !== undefined && p.ivAccess <= until) log.push({ minute: p.ivAccess, label: 'קו וריד (גישה בלבד)' });
+  if (p.fluids !== undefined && p.fluids <= until) log.push({ minute: p.fluids, label: 'נוזלים' });
+  if (p.legRaise !== undefined && p.legRaise <= until) log.push({ minute: p.legRaise, label: 'הרמת רגליים' });
+  if (p.evac !== undefined && p.evac <= until) log.push({ minute: p.evac, label: 'פינוי' });
+  return log.sort((a, b) => a.minute - b.minute);
+}
+
+/**
+ * היסטוריית המדדים בדקות שבהן משהו קרה, ועד הדקה הנוכחית.
+ * משמשת גם כרשימת המספרים המותרים לבוחן (שער הפלט), כדי שחזרה על ערך קודם לא תיחשב המצאה.
+ */
+export function vitalsHistory(
+  seed: number,
+  clock: number,
+  actions: string[] | ActionEvent[],
+  sealOverride?: 'blocked' | 'ok',
+  limit = 6
+): Vitals[] {
+  const t = Math.max(0, Math.round(clock));
+  const p = parseActions(actions, t);
+  const minutes = new Set<number>();
+  for (const e of p.sealEvents ?? []) if (e.minute > 0 && e.minute <= t) minutes.add(e.minute);
+  for (const e of p.oxygenEvents ?? []) if (e.minute > 0 && e.minute <= t) minutes.add(e.minute);
+  for (const m of [p.ivAccess, p.fluids, p.legRaise, p.evac]) if (m !== undefined && m > 0 && m <= t) minutes.add(m);
+  minutes.add(t);
+  const list = Array.from(minutes).sort((a, b) => a - b).slice(-Math.max(1, limit));
+  return list.map((m) => computeVitals({ seed, minutes: m, actions, sealOverride, clock: m }));
+}
+
+/**
+ * בלוק מצב המנוע שמועבר לבוחן בכל תור: שעון, יומן פעולות, מדדים עכשיו ומדדים שנמסרו קודם.
+ * זהו הנתון המחייב — הבוחן אינו משחזר את האירוע מהצ'אט, והוא לא ממציא מספר שאינו כאן.
+ */
+export function describeEngineState(
+  seed: number,
+  clock: number,
+  actions: string[] | ActionEvent[],
+  sealOverride?: 'blocked' | 'ok',
+  opts: { repeat?: boolean } = {}
+): string {
+  const t = Math.max(0, Math.round(clock));
+  const p = parseActions(actions, t);
+  const log = actionLog(p, t);
+  const now = computeVitals({ seed, minutes: t, actions, sealOverride, clock: t });
+  const hist = vitalsHistory(seed, t, actions, sealOverride);
+  const logText = log.length
+    ? log.map((e) => `${e.label} (דקה ${e.minute})`).join(', ')
+    : 'לא נרשמו פעולות עדיין';
+  const histText = hist
+    .filter((v) => v.minute < t)
+    .map((v) => `דקה ${v.minute}: נשימות ${v.rr}, דופק ${v.hr}, לחץ ${v.sys}/${v.dia}, סטורציה ${v.spo2}%`)
+    .join(' | ');
+  return (
+    `══ מצב המנוע (נתון מחייב, מיוצר בקוד ואינו משוחזר מהצ'אט) ══\n` +
+    `שעון התרחיש: דקה ${t}.\n` +
+    `פעולות שנרשמו: ${logText}.\n` +
+    `מדדים עכשיו — ${describeVitals(now, opts)}\n` +
+    (histText ? `מדדים שנמסרו קודם: ${histText}.\n` : '') +
+    `אסור למסור מספר מדד שאינו בבלוק הזה. מדד שנשאל ולא נמדד בתור הזה — חזור על הערך האחרון עם הדקה שלו.\n\n`
+  );
+}
+
+/** כל המספרים שמותר לבוחן למסור כמדדים — ערכי המנוע בהווה ובעבר, ושעון התרחיש. */
+export function allowedVitalNumbers(
+  seed: number,
+  clock: number,
+  actions: string[] | ActionEvent[],
+  sealOverride?: 'blocked' | 'ok'
+): Set<number> {
+  const t = Math.max(0, Math.round(clock));
+  const out = new Set<number>([t]);
+  for (const v of vitalsHistory(seed, t, actions, sealOverride, 8)) {
+    out.add(v.rr); out.add(v.hr); out.add(v.sys); out.add(v.dia); out.add(v.spo2);
+    out.add(Math.round((v.sys + v.dia) / 2));
+  }
+  return out;
+}
+
 /** יומן אירועים שהקוד מייצר — הבסיס להסבר סיבתיות בסיכום */
 export function describeTimeline(
   seed: number,
@@ -344,13 +433,7 @@ export function describeTimeline(
   const blocked = valveBlocks(seed, sealOverride);
 
   // יומן כרונולוגי, ורק אירועים שקרו עד הדקה הזו — לא אירועים עתידיים
-  const log: { minute: number; label: string }[] = [];
-  for (const e of p.oxygenEvents ?? []) if (e.minute <= t) log.push({ minute: e.minute, label: `חמצן (${OXY_LABEL[e.level]})` });
-  for (const e of events) log.push({ minute: e.minute, label: e.on ? 'אשרמן' : 'הרמת אשרמן' });
-  if (p.fluids !== undefined && p.fluids <= t) log.push({ minute: p.fluids, label: 'נוזלים' });
-  if (p.legRaise !== undefined && p.legRaise <= t) log.push({ minute: p.legRaise, label: 'הרמת רגליים' });
-  if (p.evac !== undefined && p.evac <= t) log.push({ minute: p.evac, label: 'פינוי' });
-  log.sort((a, b) => a.minute - b.minute);
+  const log = actionLog(p, t);
   const eventsText = log.length ? `אירועים: ${log.map((e) => `${e.label} בדקה ${e.minute}`).join(', ')}. ` : '';
 
   // הסרת אטם נחשבת פעולה מתקנת רק אם הייתה הנחה לפניה ובזמן ההידרדרות
