@@ -72,7 +72,19 @@ export function deriveUnits(input: string[] | UnitEvent[], clock = 0): Unit[] {
   const out: Unit[] = [];
   for (const ev of toEvents(input, clock)) {
     for (const raw of clauses(ev.text)) {
+      // רשימת יחידות ("מזעיק משטרה וכיבוי"): תת-פסוקית שהיא שם יחידה בלבד נספחת לבקשה שלפניה
+      const merged: string[] = [];
       for (const piece of segments(raw)) {
+        const bareKind =
+          !REQUEST.test(piece) &&
+          !CANCEL.test(piece) &&
+          !/^(לא|אין|בלי|טרם|אל)\s/.test(piece) &&          // "לא ניידת" אינה המשך של רשימה
+          piece.split(/\s+/).filter(Boolean).length <= 3 &&   // שם יחידה בלבד, לא פסוקית שלמה
+          KINDS.some(({ re }) => re.test(normalizeClause(piece)));
+        if (bareKind && merged.length && REQUEST.test(merged[merged.length - 1])) merged[merged.length - 1] += ' ו' + piece;
+        else merged.push(piece);
+      }
+      for (const piece of merged) {
         const clause = normalizeClause(piece);
         if (!clause) continue;
         if (isQuestionOnly(clause)) continue;

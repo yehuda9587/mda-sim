@@ -30,6 +30,13 @@ export function clauses(text: string): string[] {
 
 // מילות חיבור שמתחילות מחשבה חדשה באותה פסוקית
 const CONNECTOR = /\s+(?:אבל|אך|אולם)\s+/;
+// ו החיבור בין שני פעלים: "לא ניידת ומזעיק אט\"ן", "לא מניח אשרמן ופותח קו וריד".
+// הפיצול הוא לבדיקות שלילה/כוונה בלבד — זיהוי הפעולות עצמן עדיין רץ על הפסוקית המלאה
+// (clauses), כדי ש"מרים ומניח מחדש" יישאר פסוקית אחת עם שני אירועים.
+// רק לפני פועל ידוע — "קו וריד" או "בית חולים" אינם נחתכים
+const VERB_AFTER_VAV =
+  'מזעיק|מזעיקה|מזעיקים|מבקש|מבקשת|מבקשים|מזמין|מזמינה|מזמנים|נותן|נותנת|נותנים|פותח|פותחת|פותחים|מניח|מניחה|מניחים|מחבר|מחברת|מחברים|מזרים|מזרימה|מפשיט|מפשיטה|מפשיטים|מסיר|מסירה|מסירים|מרים|מרימה|מרימים|מעלה|מעלים|מפנה|מפנים|מעביר|מעבירה|מעבירים|מוסר|מוסרת|מוסרים|בודק|בודקת|בודקים|מתחיל|מתחילה|מתחילים|מפעיל|מפעילה|מאטם|מאטמת|מדביק|מדביקה|מכסה|משחרר|משחררת|מנתק|מנתקת|מוריד|מורידה|מגביה|מגביהה';
+const CONJUNCTION = new RegExp(`\\s+ו(?=(?:${VERB_AFTER_VAV}))`);
 
 /**
  * תת-פסוקיות: פסוקית מפוצלת בפסיק ובמילות חיבור.
@@ -41,12 +48,36 @@ export function segments(text: string): string[] {
   for (const c of clauses(text)) {
     for (const part of c.split(',')) {
       for (const piece of part.split(CONNECTOR)) {
-        const t = piece.trim();
-        if (t) out.push(t);
+        for (const unit of piece.split(CONJUNCTION)) {
+          const t = unit.trim();
+          if (t) out.push(t);
+        }
       }
     }
   }
   return out;
+}
+
+/**
+ * גבולות תת-הפסוקית שמכילה את המיקום: פסיק/נקודתיים או ו החיבור.
+ * שלילה או כוונה נבדקות רק בתוך הגבולות האלה — "לא מניח אשרמן ופותח קו וריד"
+ * שולל את האשרמן אבל לא את פתיחת הקו.
+ */
+export function segmentBounds(clause: string, index: number): [number, number] {
+  let start = 0;
+  let end = clause.length;
+  const re = new RegExp(`[,;:]|\\s+ו(?=(?:${VERB_AFTER_VAV}))`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(clause))) {
+    const bEnd = m.index + m[0].length;
+    // גבול שמתחיל לפני הפעולה נחשב "לפניה" גם אם הפעולה מתחילה בתוך ה-ו ("ופותח")
+    if (m.index < index) start = bEnd;
+    else {
+      end = m.index;
+      break;
+    }
+  }
+  return [start, end];
 }
 
 /** תת-הפסוקית שמכילה את המיקום — כדי להחיל שלילה/כוונה/ביטול רק על מה שמסביב לפעולה. */
@@ -87,15 +118,14 @@ const NEGATOR = /(?:^|[\s,;:])(לא|אין|בלי|טרם|אל|אף)(?:\s|$)/;
 
 /** האם יש שלילה בקטע הפסוקית שממש לפני המיקום (לא חוצה פסיק). */
 export function negatedBefore(clause: string, index: number, window = 40): boolean {
-  const before = clause.slice(0, index);
-  const cut = Math.max(before.lastIndexOf(','), before.lastIndexOf(';'), before.lastIndexOf(':'));
-  const seg = (cut >= 0 ? before.slice(cut + 1) : before).slice(-window);
+  const [start, end] = segmentBounds(clause, index);
+  const seg = clause.slice(start, index).slice(-window);
   // "לא רק מניח אשרמן" אינו שלילה
   const cleaned = seg.replace(/לא\s+רק/g, '');
   if (NEGATOR.test(' ' + cleaned)) return true;
   // שלילה שמגיעה אחרי הפעולה באותה תת-פסוקית: "מניח אשרמן — לא"
-  // שלילה שאחרי פסיק שייכת לפסוקית הבאה ("מניח אשרמן, לא ניידת") ואינה מבטלת את הפעולה
-  const after = clause.slice(index).slice(0, 30).split(',')[0];
+  // שלילה שאחרי פסיק או אחרי ו החיבור שייכת לפעולה הבאה ("מניח אשרמן, לא ניידת")
+  const after = clause.slice(index, end).slice(0, 30);
   return /(?:^|\s)(לא|בלי|בעצם לא)(?:\s|$)/.test(after);
 }
 
@@ -105,20 +135,41 @@ export interface ActionOptions {
   exclude?: RegExp;
 }
 
-/** התאמה בפסוקית: שאלה, כוונה ושלילה נבדקות סביב הפעולה בלבד. */
+/**
+ * התאמה בפסוקית: שאלה, כוונה ושלילה נבדקות סביב הפעולה בלבד.
+ * כל מופעי התבנית נבדקים, לא רק הראשון — "לא מניח אשרמן ופותח קו וריד" מכיל התאמה
+ * שלילית של "מניח" והתאמה תקינה של "ופותח קו וריד", והפעולה כן בוצעה.
+ */
 function matchesAction(clause: string, re: RegExp, opts: ActionOptions): boolean {
   if (opts.skipQuestions !== false && isQuestionOnly(clause)) return false;
-  const m = re.exec(clause);
-  if (!m) return false;
-  if (negatedBefore(clause, m.index)) return false;
-  // "אם"/"בהמשך" לפני הפעולה = כוונה. אחרי הפעולה ("מניח אשרמן אם צריך") אינה שוללת ביצוע.
-  const seg = segmentAt(clause, m.index);
-  const beforeInClause = clause.slice(0, m.index);
-  const segStart = Math.max(beforeInClause.lastIndexOf(','), beforeInClause.lastIndexOf(';'), beforeInClause.lastIndexOf(':')) + 1;
-  const beforeMatch = clause.slice(segStart, m.index);
-  if (NOT_YET.test(' ' + beforeMatch)) return false;
-  if (opts.exclude && opts.exclude.test(seg)) return false;
-  return true;
+  const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+  let pos = 0;
+  while (pos <= clause.length) {
+    global.lastIndex = pos;
+    const m = global.exec(clause);
+    if (!m) break;
+    // התאמה שלילית לא "בולעת" את שאר הפסוקית — ממשיכים סריקה מהתו שאחרי תחילתה
+    if (m[0].length === 0) {
+      pos = m.index + 1;
+      continue;
+    }
+    if (negatedBefore(clause, m.index)) {
+      pos = m.index + 1;
+      continue;
+    }
+    // "אם"/"בהמשך" לפני הפעולה = כוונה. אחרי הפעולה ("מניח אשרמן אם צריך") אינה שוללת ביצוע.
+    const [segStart, segEnd] = segmentBounds(clause, m.index);
+    if (NOT_YET.test(' ' + clause.slice(segStart, m.index))) {
+      pos = m.index + 1;
+      continue;
+    }
+    if (opts.exclude && opts.exclude.test(clause.slice(segStart, segEnd))) {
+      pos = m.index + 1;
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 /** החיפוש הראשון של פעולה לפי ביטוי, עם דילוג על שאלות, כוונות ושלילות. */
@@ -284,7 +335,7 @@ export function appliesSeal(text: string): boolean {
 // ראיות לכך שהמתרגל חשף ובדק את בית החזה. נבדקות לפי תת-פסוקית, כדי ש"לא מפשיט,
 // מניח אשרמן" לא ייחשב כאילו הפשיט.
 export const EXPOSURE_EVIDENCE =
-  /(הפשט|מפשיט|מפשיטה|מפשיטים|להפשיט|חשפתי|חושף|חזה חשוף|מאתר|איתרתי|מצאתי|מוצא|רואה פצע|בודק את בית החזה|בודק את החזה|בודק חזה|בודק את כל הגוף|בודק גם את הגב|בדיקה מלאה|כל הגוף|גם הגב)/;
+  /(הפשט|מפשיט|מפשיטה|מפשיטים|להפשיט|חשפתי|חושף|חזה חשוף|מאתר|איתרתי|מצאתי|מוצא|רואה פצע|בודק את בית החזה|בודק את החזה|בודק חזה|בודק את כל הגוף|בודק גם את הגב|בדיקה מלאה|כל הגוף|גם הגב|(בדקתי|בדקנו|בדק|בדקה|בדקו|בודק|בודקת|בודקים)[^.!?\n]{0,16}(חזה|בית\s*החזה|בית חזה)|(?:^|[\s,])(בדקתי|בדקנו)(?![^.!?\n]{0,12}(דופק|לחץ|סוכר|אישון|אישונים|נשימ)))/;
 
 /** האם יש ראית הפשטה/בדיקה שאינה שלילה או כוונה ("לא מפשיט" / "בהמשך אפשיט" אינן ראיה). */
 export function exposureEvidence(text: string): boolean {
