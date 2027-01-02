@@ -94,3 +94,12 @@ test('dispatchWithoutUnit: בקשה בלי שם יחידה', () => {
   assert.equal(dispatchWithoutUnit('מזעיק אט"ן, לא ניידת'), false);
   assert.equal(dispatchWithoutUnit('מתי תגיע הניידת?'), false);
 });
+
+test('ו החיבור: "לא ניידת ומזעיק אט\\"ן" מזעיק אט"ן בלי ניידת', () => {
+  const units = deriveUnits([t('לא ניידת ומזעיק אט"ן', 2)], 2);
+  assert.deepEqual(units, [{ kind: 'אט"ן', eta: 12 }]);
+});
+
+test('ו החיבור: "לא צריך ניידת ומזעיק אט\\"ן" — אט"ן בלבד', () => {
+  assert.deepEqual(deriveUnits([t('לא צריך ניידת ומזעיק אט"ן', 2)], 2), [{ kind: 'אט"ן', eta: 12 }]);
+});
